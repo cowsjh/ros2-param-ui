@@ -363,6 +363,7 @@ void RosClient::Impl::lookNodes(const std::map<std::string, std::vector<std::str
   for (const auto & [name, types] : services) {
     if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
     if (types.empty() || types[0] != "rcl_interfaces/srv/ListParameters") continue;
+    if (!node->count_services(name)) continue;  // only clients are left, such as the ones here: the node has gone
     const std::string full = name.substr(0, name.size() - suffix.size());
     const std::string last = full.substr(full.rfind('/') + 1);
     if (last.empty() || last[0] == '_' || last.rfind("param_ui_", 0) == 0 || last.rfind("launch_ros_", 0) == 0) continue;

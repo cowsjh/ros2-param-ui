@@ -37,7 +37,8 @@ private:
     QString error;
     std::vector<Param> params;
     std::map<QString, QVariant> baseline;  // what undo goes back to: first seen live, or the file's value
-    std::map<QString, QString> files;  // param -> YAML file holding it
+    struct Place { QString file, node; };
+    std::map<QString, Place> files;  // param -> where the YAML has it; node may be the wildcard /**
     Param * find(const QString & name);
     QString yamlFile() const { return file.isEmpty() ? from : file; }  // empty: none
     bool changed(const Param & p) const;

@@ -8,6 +8,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -59,6 +60,13 @@ private slots:
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, dir_.path() + "/config");
     const QString pkg = dir_.path() + "/repo/ws/src/nav/";
     // The same node in a file it was not started from, first by name.
+    QVERIFY(QDir().mkpath(dir_.path() + "/repo/lidar"));
+    for (const auto & [name, text] : {std::pair{"package.xml", "<package><name>z_lidar</name></package>"},
+        {"one.yaml", "/**:\n  ros__parameters:\n    port: \"/dev/a\"\n    baud: 9600\n"},
+        {"two.yaml", "/**:\n  ros__parameters:\n    port: \"/dev/b\"\n    ports: 2\n"}}) {
+      QFile f(dir_.path() + "/repo/lidar/" + name);
+      QVERIFY(f.open(QIODevice::WriteOnly) && f.write(text) > 0);
+    }
     QVERIFY(QDir().mkpath(dir_.path() + "/repo/lesson"));
     QFile other(dir_.path() + "/repo/lesson/a.yaml");
     QVERIFY(other.open(QIODevice::WriteOnly));
@@ -127,7 +135,7 @@ private slots:
     QVERIFY(row("rate")->param().readOnly);
     QCOMPARE(row("FollowPath.critics")->param().type, Param::Type::StringArray);
     QTRY_COMPARE(child<QLabel>("batteryStatus")->text(), "12.1 V");
-    QVERIFY(!child<QLabel>("realLabel")->isVisible());  // the node runs on this machine
+    QVERIFY(!child<QWidget>("topBar")->property("real").toBool());  // the node runs on this machine
     QVERIFY(!child<QPushButton>("saveButton")->isEnabled());
   }
 
@@ -311,6 +319,39 @@ private slots:
     text->window()->close();
   }
 
+  void keepsScrollPosition()
+  {
+    std::vector<rclcpp::PublisherBase::SharedPtr> many;
+    for (int i = 0; i < 60; ++i) many.push_back(node_->create_publisher<sensor_msgs::msg::BatteryState>("/many/t" + std::to_string(i), 1));
+    child<QPushButton>("exploreButton")->click();
+    emit child<QTextBrowser>("explorerText")->anchorClicked(QUrl("topic:/battery_state"));
+    auto * list = child<QListWidget>("explorerList");
+    QTRY_VERIFY(list->count() > 60);
+    auto * bar = list->verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 0);
+    bar->setValue(bar->maximum() / 2);
+    const int at = bar->value();
+    QTest::qWait(2500);  // a refresh without news
+    QCOMPARE(bar->value(), at);
+    const int before = list->count();
+    many.push_back(node_->create_publisher<sensor_msgs::msg::BatteryState>("/many/z", 1));
+    QTRY_COMPARE(list->count(), before + 1);
+    QTest::qWait(100);
+    QCOMPARE(bar->value(), at);
+    list->window()->close();
+
+    auto * tree = child<QTreeWidget>("nodeTree");
+    tree->setMaximumHeight(50);
+    auto * treeBar = tree->verticalScrollBar();
+    QTRY_VERIFY(treeBar->maximum() > 0);
+    treeBar->setValue(treeBar->maximum());
+    const int treeAt = treeBar->value();
+    emit child<QPushButton>("byFileButton")->toggled(false);  // fills the list again
+    QTest::qWait(100);
+    QCOMPARE(treeBar->value(), treeAt);
+    tree->setMaximumHeight(QWIDGETSIZE_MAX);
+  }
+
   void listsByFile()
   {
     child<QPushButton>("yamlButton")->click();
@@ -376,6 +417,47 @@ private slots:
     QVERIFY(find("p.yaml") && find("p.yaml")->childCount() == 1 && !find("a.yaml"));
     child<QPushButton>("byNodeButton")->click();
     QVERIFY(!find("p.yaml"));
+  }
+
+  // Its YAML says /** instead of the node's name.
+  void findsWildcardYaml()
+  {
+    auto lidar = std::make_shared<rclcpp::Node>("lidar");
+    lidar->declare_parameter("port", "/dev/a");
+    lidar->declare_parameter("baud", 9600);
+    executor_->add_node(lidar);
+    auto * tree = child<QTreeWidget>("nodeTree");
+    auto item = [&]() -> QTreeWidgetItem * {
+      const auto top = tree->findItems("z_lidar", Qt::MatchExactly);
+      return top.isEmpty() ? nullptr : top[0]->child(0);
+    };
+    QTRY_VERIFY(item());
+    auto * before = tree->currentItem()->data(0, Qt::UserRole).toString() == "/controller" ? tree->currentItem() : nullptr;
+    QVERIFY(before);
+    tree->setCurrentItem(item());
+    QTRY_VERIFY(row("baud"));
+    QCOMPARE(row("baud")->param().yaml.toInt(), 9600);
+    row("baud")->setValue(qlonglong(115200));
+    QTRY_COMPARE(lidar->get_parameter("baud").as_int(), 115200);
+    QTimer::singleShot(300, this, [] {
+      auto * dialog = qApp->activeModalWidget();
+      auto * list = dialog->findChild<QListWidget *>();
+      for (int i = 0; i < list->count(); ++i) list->item(i)->setCheckState(list->item(i)->text().contains("baud") ? Qt::Checked : Qt::Unchecked);
+      dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+    });
+    child<QPushButton>("saveButton")->click();
+    auto saved = [this] {
+      QFile f(dir_.path() + "/repo/lidar/one.yaml");
+      return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    QTRY_VERIFY(saved().contains("baud: 115200"));
+    executor_->remove_node(lidar);
+    lidar.reset();
+    QTRY_VERIFY(!item());
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+      for (int j = 0; j < tree->topLevelItem(i)->childCount(); ++j)
+        if (tree->topLevelItem(i)->child(j)->data(0, Qt::UserRole).toString() == "/controller") tree->setCurrentItem(tree->topLevelItem(i)->child(j));
+    QTRY_VERIFY(row("rate"));
   }
 
   void longPathLeavesTheNodeListAlone()

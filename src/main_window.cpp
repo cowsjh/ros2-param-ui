@@ -251,7 +251,7 @@ void MainWindow::takeYaml(const YamlRepo & loaded)
     for (auto & p : m.params) {
       loadPreferences(m.node, p);
       m.baseline[p.name] = p.yaml;
-      m.files[p.name] = n.file;
+      m.files[p.name] = {n.file, n.node};
       // An edit that is not in the file yet stays.
       const auto before = old.find(key);
       const Param * was = before == old.end() ? nullptr : before->second.find(p.name);
@@ -275,13 +275,19 @@ void MainWindow::joinYaml(Model & m)
   for (auto & p : m.params) p.yaml = p.committed = {};
   // Several files may have this node (another robot, a lesson): the one that agrees most with the values it started
   // with is the one it was started from.
-  std::vector<std::pair<qsizetype, const YamlNode *>> found;
+  // A /** block names no node: it is taken when this node has every parameter in it, after the blocks with its name.
+  auto wildcard = [&m](const YamlNode & y) {
+    const auto own = std::count_if(y.params.begin(), y.params.end(), [](const auto & p) { return p.name != "use_sim_time"; });
+    return y.node == "/**" && own > 1 && std::all_of(y.params.begin(), y.params.end(), [&](const auto & p) { return m.find(p.name); });
+  };
+  std::vector<std::pair<std::pair<bool, qsizetype>, const YamlNode *>> found;  // by name?, values that agree
   for (const auto & y : yamlNodes_) {
-    if (y.node != m.node) continue;
-    found.push_back({std::count_if(y.params.begin(), y.params.end(), [&](const auto & from) {
+    const bool named = y.node == m.node;
+    if (!named && !wildcard(y)) continue;
+    found.push_back({{named, std::count_if(y.params.begin(), y.params.end(), [&](const auto & from) {
       const auto it = m.baseline.find(from.name);
       return it != m.baseline.end() && sameValue(it->second, from.value);
-    }), &y});
+    })}, &y});
   }
   std::stable_sort(found.begin(), found.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
   m.from = found.empty() ? QString() : found.front().second->file;
@@ -293,7 +299,7 @@ void MainWindow::joinYaml(Model & m)
       if (!p || m.files.count(p->name) || from.readOnly) continue;
       p->yaml = from.value;
       p->committed = from.committed;
-      m.files[p->name] = y.file;
+      m.files[p->name] = {y.file, y.node};
       if (p->note.isEmpty()) p->note = from.note;
     }
   }
@@ -385,7 +391,6 @@ void MainWindow::updateTopBar()
   ui_->domainLabel->setText(RosClient::thisMachineOnly() ? tr("Domain %1, this PC only").arg(domain_) : tr("Domain %1").arg(domain_));
   ui_->domainLabel->setVisible(live());
   const bool real = live() && std::any_of(live_.begin(), live_.end(), [](const auto & m) { return m.second.present && m.second.remote; });
-  ui_->realLabel->setVisible(real);
   if (ui_->topBar->property("real").toBool() != real) {
     ui_->topBar->setProperty("real", real);
     restyle(ui_->topBar);
@@ -443,6 +448,7 @@ void MainWindow::fillTree()
     }
   }
   applyFilter();
+  ui_->nodeTree->doItemsLayout();  // else the scroll bar has no range yet
   ui_->nodeTree->verticalScrollBar()->setValue(scroll);
   updateChanges();
 }
@@ -654,7 +660,7 @@ void MainWindow::save()
     for (const auto & p : m.params) {
       if (!p.yaml.isValid() || p.readOnly || sameValue(p.yaml, p.value)) continue;
       // Values that differ for another reason (a launch file set them) are offered, not ticked.
-      items.push_back({{m.files.at(p.name), m.node, p.name, p.value}, p.yaml, m.changed(p)});
+      items.push_back({{m.files.at(p.name).file, m.files.at(p.name).node, p.name, p.value}, p.yaml, m.changed(p)});
     }
   SaveDialog dialog(PathEdit::shorten(repo()), items, this);
   if (dialog.exec() != QDialog::Accepted) return;

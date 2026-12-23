@@ -134,13 +134,6 @@
         </widget>
        </item>
        <item>
-        <widget class="QLabel" name="realLabel">
-         <property name="text">
-          <string>LIVE ROBOT</string>
-         </property>
-        </widget>
-       </item>
-       <item>
         <spacer name="topSpacer">
          <property name="orientation">
           <enum>Qt::Horizontal</enum>

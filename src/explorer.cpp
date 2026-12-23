@@ -168,7 +168,11 @@ void Explorer::fillList()
     item->setToolTip(name + (behind.isEmpty() ? QString() : "\n" + behind));
     if (kind + ":" + name == link_) list_->setCurrentItem(item);
   }
+  list_->doItemsLayout();  // else the scroll bar has no range yet
   list_->verticalScrollBar()->setValue(scroll);
+  // A link followed on the right shows its item here, a refresh leaves the list where the user scrolled it.
+  if (link_ != scrolledTo_ && list_->currentItem()) list_->scrollToItem(list_->currentItem());
+  scrolledTo_ = link_;
 }
 
 void Explorer::showPage()

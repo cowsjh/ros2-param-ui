@@ -31,7 +31,7 @@ private:
   std::function<Packages()> readPackages_;
   RosGraph graph_;
   Packages packages_;
-  QString link_, shown_;
+  QString link_, shown_, scrolledTo_;
   QStringList back_;
   QButtonGroup * kinds_;
   QLineEdit * search_;

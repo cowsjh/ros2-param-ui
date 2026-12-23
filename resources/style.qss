@@ -12,7 +12,6 @@ QToolTip { background: #2c323a; border: 1px solid #434b56; padding: 4px; }
 QPushButton#errorStatus { background: #b3261e; color: #ffffff; border-color: #b3261e; padding: 2px 8px; }
 QPushButton#errorStatus:hover, QPushButton#errorStatus:focus { border-color: #ffffff; }
 #errorText { background: #14171b; border: 1px solid #38404a; font-family: "Ubuntu Mono", "DejaVu Sans Mono"; }
-#realLabel { font-weight: 700; }
 #sidebar { background: #1f242a; }
 
 QLabel[role="muted"], QLabel[role="range"] { color: #8d98a5; }
