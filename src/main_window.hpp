@@ -17,7 +17,7 @@ class QTreeWidgetItem;
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
-  explicit MainWindow(QWidget * parent = nullptr);
+  explicit MainWindow(const QString & robot = {}, QWidget * parent = nullptr);
   ~MainWindow() override;
 
 protected:
@@ -44,8 +44,9 @@ private:
   Models & models() { return live() ? live_ : yaml_; }
   Model * current();
 
-  QString repo() const;
+  QString repo() const { return repo_; }
   void setRepo(const QString & dir);
+  void showRepo(const QString & text);
   bool mayDropEdits();
   void loadYaml();
   void takeYaml(const YamlRepo & repo);
@@ -78,6 +79,7 @@ private:
 
   std::unique_ptr<Ui::MainWindow> ui_;
   const int domain_;
+  QString repo_;
   PathEdit * repoEdit_;
   Models live_, yaml_;
   QString liveKey_, yamlKey_;  // selected node of each mode

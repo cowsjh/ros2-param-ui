@@ -130,7 +130,7 @@ private slots:
   void historyAndCtrlW()
   {
     PathEdit e;
-    e.setHistory({home_.path() + "/git/robot-nav", "/opt/other"});
+    e.setHistory({home_.path() + "/git/robot-nav", "/opt/other"}, home_.path() + "/git/robot-nav");
     QCOMPARE(e.text(), "~/git/robot-nav");
     QTest::keyClick(&e, Qt::Key_Up);
     QCOMPARE(e.text(), "/opt/other");

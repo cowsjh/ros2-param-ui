@@ -15,7 +15,7 @@ class PathEdit : public QLineEdit {
 public:
   explicit PathEdit(QWidget * parent = nullptr);
   void attachTo(QComboBox * box);  // become the text field of a drop-down
-  void setHistory(const QStringList & paths);  // newest first; the first one is the path in use
+  void setHistory(const QStringList & paths, const QString & current);  // newest first; current: the path in use
   static QString expand(const QString & text);  // "~/git/" -> "/home/me/git"; host:path only loses its last slash
   static QString shorten(const QString & path);  // "/home/me/git" -> "~/git"
 
@@ -46,6 +46,7 @@ private:
   QCompleter * popup_;
   QStringListModel * names_;
   QStringList history_;
+  QString current_;
   int at_ = 0;
   QString listed_;  // the remote folder in listedNames_, so typing on does not ask again
   QStringList listedNames_;

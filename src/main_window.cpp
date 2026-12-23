@@ -58,7 +58,7 @@ QVariant MainWindow::Model::standard(const Param & p) const
   return !file.isEmpty() || sameValue(start, p.yaml) ? p.committed : start;
 }
 
-MainWindow::MainWindow(QWidget * parent)
+MainWindow::MainWindow(const QString & robot, QWidget * parent)
 : QMainWindow(parent), ui_(new Ui::MainWindow), domain_(qEnvironmentVariableIntValue("ROS_DOMAIN_ID"))
 {
   ui_->setupUi(this);
@@ -123,7 +123,13 @@ MainWindow::MainWindow(QWidget * parent)
     settle->start();
   });
   setupBuild();
-  setRepo({});
+  // On a robot the files are there too, not in the repo last used on this PC.
+  const QStringList recent = QSettings("param_ui", "param_ui").value("recentRepos").toStringList();
+  const auto last = std::find_if(recent.begin(), recent.end(), [&](const QString & r) {
+    return robot.isEmpty() ? RemotePath::parse(r) || QDir(r).exists() : r.startsWith(robot + ":");
+  });
+  if (last != recent.end()) setRepo(*last);
+  else showRepo(robot.isEmpty() ? QString() : robot + ":~/");
   showStatus({});
   updateTopBar();
   showNode();
@@ -139,8 +145,6 @@ MainWindow::Model * MainWindow::current()
   return it == models().end() ? nullptr : &it->second;
 }
 
-QString MainWindow::repo() const { return ui_->repoBox->itemData(0).toString(); }
-
 // Unsaved YAML edits exist only here; live values are already in the nodes.
 bool MainWindow::mayDropEdits()
 {
@@ -152,25 +156,32 @@ bool MainWindow::mayDropEdits()
 
 void MainWindow::closeEvent(QCloseEvent * event) { event->setAccepted(mayDropEdits()); }
 
-// Puts dir first in the recent list and uses it; an empty dir only loads the list.
 void MainWindow::setRepo(const QString & dir)
 {
-  QSettings settings("param_ui", "param_ui");
-  QStringList recent = settings.value("recentRepos").toStringList();
-  if (!dir.isEmpty() && mayDropEdits()) {
-    yaml_.clear();
+  if (mayDropEdits()) {
+    QSettings settings("param_ui", "param_ui");
+    QStringList recent = settings.value("recentRepos").toStringList();
     recent.removeAll(dir);
     recent.prepend(dir);
     settings.setValue("recentRepos", recent.mid(0, kRecentRepos));
+    yaml_.clear();
+    repo_ = dir;
   }
+  showRepo(repo_);
+}
+
+// text: the repo in use, or the start of a path to complete.
+void MainWindow::showRepo(const QString & text)
+{
+  QStringList recent = QSettings("param_ui", "param_ui").value("recentRepos").toStringList();
   {
     QSignalBlocker block(ui_->repoBox);
     ui_->repoBox->clear();
     recent.removeIf([](const QString & r) { return !RemotePath::parse(r) && !QDir(r).exists(); });
     recent = recent.mid(0, kRecentRepos);
     for (const auto & r : recent) ui_->repoBox->addItem(PathEdit::shorten(r), r);
-    ui_->repoBox->setCurrentIndex(recent.isEmpty() ? -1 : 0);
-    repoEdit_->setHistory(recent);
+    ui_->repoBox->setCurrentIndex(int(recent.indexOf(repo_)));
+    repoEdit_->setHistory(recent, text);
   }
   ui_->sshButton->setVisible(RemotePath::parse(repo()).has_value());
   ui_->repoBox->setToolTip(repo());

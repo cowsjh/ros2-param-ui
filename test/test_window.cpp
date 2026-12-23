@@ -231,6 +231,13 @@ private slots:
     QTRY_VERIFY(row("rate"));
   }
 
+  void robotGetsItsOwnRepo()
+  {
+    MainWindow w("robot.invalid");
+    QCOMPARE(w.findChild<QComboBox *>("repoBox")->currentText(), "robot.invalid:~/");  // none used there yet: not the PC's
+    QVERIFY(!w.findChild<QPushButton *>("buildButton")->isEnabled());
+  }
+
   void longPathLeavesTheNodeListAlone()
   {
     auto * path = child<QLabel>("nodePath");

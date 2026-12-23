@@ -39,11 +39,12 @@ void PathEdit::attachTo(QComboBox * box)
   box->setFocusPolicy(Qt::NoFocus);
 }
 
-void PathEdit::setHistory(const QStringList & paths)
+void PathEdit::setHistory(const QStringList & paths, const QString & current)
 {
   history_ = paths;
-  at_ = 0;
-  setText(history_.isEmpty() ? QString() : shorten(history_.first()));
+  current_ = current;
+  at_ = int(paths.indexOf(current));
+  setText(shorten(current));
   setInvalid(false);
 }
 
@@ -111,7 +112,7 @@ bool PathEdit::event(QEvent * event)
 void PathEdit::focusOutEvent(QFocusEvent * event)
 {
   QLineEdit::focusOutEvent(event);
-  if (event->reason() != Qt::PopupFocusReason && event->reason() != Qt::ActiveWindowFocusReason) setHistory(history_);
+  if (event->reason() != Qt::PopupFocusReason && event->reason() != Qt::ActiveWindowFocusReason) setHistory(history_, current_);
 }
 
 void PathEdit::wheelEvent(QWheelEvent * event) { event->accept(); }  // else the combo box would switch repos

@@ -8,6 +8,17 @@ ROS 2 파라미터를 슬라이더·토글·드롭다운으로 바꾸는 Qt6 데
 - **Preset**: `Default`는 마지막 git 커밋의 yaml 값이다(launch 파일이 정한 값은 시작 값). 즐겨찾기와 바꾼 값을 묶어 따로 저장할 수 있다.
 - **Build**: `src`와 install의 yaml이 다른 패키지만 `colcon build`한다. install의 파일은 직접 고치지 않는다.
 
+## 실행
+
+```bash
+param-ui              # 이 셸의 domain
+param-ui 77           # domain 77
+param-ui pa09         # 로봇 pa09. domain은 ssh로 물어본다
+param-ui pa09 8       # 로봇과 domain을 직접 지정
+```
+
+alias: `alias param-ui='~/git/ros2-param-ui/param-ui'`
+
 ## 빌드
 
 ```bash
