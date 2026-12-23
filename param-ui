@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# param-ui                    nodes this shell sees
-# param-ui 77                 the same on domain 77
+# param-ui                    nodes this shell sees; if its ROS_STATIC_PEERS is one robot: that robot
+# param-ui 77                 the same on domain 77, without a robot
 # param-ui <robot> [domain]   a robot over the network, e.g. param-ui pa09. Its domain is asked over ssh if not given.
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 [ -n "$AMENT_PREFIX_PATH" ] || source /opt/ros/lyrical/setup.bash
@@ -9,26 +9,40 @@ robot=
 case ${1:-} in
   -*) sed -n '2,4s/^# //p' "$0"; exit 2 ;;
   *[!0-9]*) robot=$1; shift ;;
+  '') case ${ROS_STATIC_PEERS:-} in
+        '' | *';'*) ;;
+        *) robot=$(timeout 3 avahi-resolve -a "$ROS_STATIC_PEERS" 2> /dev/null | awk '{ print $2; exit }'); robot=${robot%.local}
+           [ -z "$robot" ] || set -- "${ROS_DOMAIN_ID:-0}" ;;
+      esac ;;
 esac
 domain=${1:-}
 case $domain in *[!0-9]*) echo "param-ui: not a domain number: $domain" >&2; exit 2 ;; esac
 
+repo=
 if [ -n "$robot" ]; then
   for host in "$robot.local" "$robot"; do
     ip=$(getent ahostsv4 "$(ssh -G "$host" | awk '$1 == "hostname" { print $2 }')" | awk '{ print $1; exit }')
     [ -n "$ip" ] && break
   done
   [ -n "$ip" ] || { echo "param-ui: $robot not found on the network (is it on, same Wi-Fi?)" >&2; exit 1; }
-  if [ -z "$domain" ]; then
-    # Of a running ROS process; else what a new shell there would use.
-    domain=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" '
-      for p in $(pgrep -f -- --ros-args); do tr "\0" "\n" 2>/dev/null < /proc/$p/environ | sed -n "s/^ROS_DOMAIN_ID=/domain=/p"; done
-      bash -ic "echo domain=\${ROS_DOMAIN_ID:-0}" 2>/dev/null' < /dev/null | sed -n 's/^domain=\([0-9][0-9]*\)$/\1/p' | head -n 1)
-    [ -n "$domain" ] || { echo "param-ui: cannot ask $host for its domain over ssh; give it: param-ui $robot <domain>" >&2; exit 1; }
-  fi
+  # "node <domain> <repo>" for each running ROS process (the repo its workspace is in), then the domain of a new shell.
+  found=$(ssh -T -o BatchMode=yes -o ConnectTimeout=5 "$host" bash -s 2> /dev/null <<'REMOTE'
+for p in $(pgrep -f -- --ros-args); do
+  e=$(tr '\0' '\n' 2> /dev/null < "/proc/$p/environ") || continue
+  d=$(sed -n 's/^ROS_DOMAIN_ID=//p' <<< "$e")
+  w=$(sed -n 's/^AMENT_PREFIX_PATH=//p' <<< "$e" | tr : '\n' | sed -n 's|^\(/.*\)/install\(/[^/]*\)\?$|\1|p' | head -n 1)
+  [ -z "$w" ] || w=$(git -C "$w" rev-parse --show-toplevel 2> /dev/null || echo "$w")
+  echo "node ${d:-0} ${w/#$HOME/\~}"
+done
+bash -ic 'echo "shell ${ROS_DOMAIN_ID:-0}"' 2> /dev/null < /dev/null
+REMOTE
+  )
+  [ -n "$domain" ] || domain=$(sed -n 's/^\(node\|shell\) \([0-9][0-9]*\).*/\2/p' <<< "$found" | head -n 1)
+  [ -n "$domain" ] || { echo "param-ui: cannot ask $host for its domain over ssh; give it: param-ui $robot <domain>" >&2; exit 1; }
+  repo=$(sed -n "s/^node $domain \(..*\)/\1/p" <<< "$found" | head -n 1)
   # Only this PC and the robot: multicast is unreliable on Wi-Fi, and other machines on the domain stay out.
   export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_STATIC_PEERS=$ip FASTDDS_DEFAULT_PROFILES_FILE=$here/fastdds.xml
-  echo "param-ui: $host ($ip), domain $domain"
+  echo "param-ui: $host ($ip), domain $domain${repo:+, running from $repo}"
 fi
 [ -z "$domain" ] || export ROS_DOMAIN_ID=$domain
-exec "$here/build/param_ui" ${robot:+"$host"}
+exec "$here/build/param_ui" ${robot:+"$host"} ${repo:+"$host:$repo"}

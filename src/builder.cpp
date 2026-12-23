@@ -56,8 +56,10 @@ for s in /opt/ros/*/setup.bash; do [ -f "$s" ] && printf 'setup\t%s\n' "$s" && b
 find "$PWD" \( -name build -o -name install -o -name log -o -name site-packages -o -name .git \) -prune -o -name package.xml -print |
 while IFS= read -r xml; do
   pkg=${xml%/package.xml}
-  case $pkg in */src/*) ws=${pkg%/src/*} ;; *) continue ;; esac
-  [ -d "$ws/install" ] || continue
+  # The workspace is the nearest folder above that colcon built in; not every one keeps its packages in src/.
+  ws=${pkg%/*}
+  while [ -n "$ws" ] && [ ! -f "$ws/install/.colcon_install_layout" ]; do ws=${ws%/*}; done
+  [ -n "$ws" ] || continue
   printf 'ws\t%s\n' "$ws"
   grep -qs merged "$ws/install/.colcon_install_layout" && printf 'merged\t%s\n' "$ws"
   name=$(sed -n 's:.*<name>[[:space:]]*\([^<[:space:]]*\).*:\1:p' "$xml" | head -n 1)

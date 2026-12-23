@@ -90,6 +90,12 @@ private slots:
     write("ws/src/nav/config/a.yaml", "speed: 3\n");
     QVERIFY(scan().linked());
     QVERIFY(scan().stalePackages().isEmpty());
+
+    // Packages next to install/ instead of in src/ (a repo that was built in its own folder).
+    QVERIFY(QDir(ws + "/install").removeRecursively() && QDir(ws + "/build").removeRecursively());
+    QVERIFY(QDir().rename(ws + "/src/nav", ws + "/nav") && QDir(ws + "/src").removeRecursively());
+    QVERIFY(build("source " + scan().setup + " && cd " + ws + " && colcon build --symlink-install 2>&1"));
+    QVERIFY(scan().linked());
   }
 
   void cancelStopsTheWholeGroup()

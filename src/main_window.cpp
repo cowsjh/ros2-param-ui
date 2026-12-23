@@ -58,7 +58,7 @@ QVariant MainWindow::Model::standard(const Param & p) const
   return !file.isEmpty() || sameValue(start, p.yaml) ? p.committed : start;
 }
 
-MainWindow::MainWindow(const QString & robot, QWidget * parent)
+MainWindow::MainWindow(const QString & robot, const QString & running, QWidget * parent)
 : QMainWindow(parent), ui_(new Ui::MainWindow), domain_(qEnvironmentVariableIntValue("ROS_DOMAIN_ID"))
 {
   ui_->setupUi(this);
@@ -123,12 +123,14 @@ MainWindow::MainWindow(const QString & robot, QWidget * parent)
     settle->start();
   });
   setupBuild();
-  // On a robot the files are there too, not in the repo last used on this PC.
+  // On a robot the files are there too, not in the repo last used on this PC: the repo its nodes run from, or the
+  // folder last used in it.
   const QStringList recent = QSettings("param_ui", "param_ui").value("recentRepos").toStringList();
   const auto last = std::find_if(recent.begin(), recent.end(), [&](const QString & r) {
-    return robot.isEmpty() ? RemotePath::parse(r) || QDir(r).exists() : r.startsWith(robot + ":");
+    return robot.isEmpty() ? RemotePath::parse(r) || QDir(r).exists() : running.isEmpty() ? r.startsWith(robot + ":") : r == running || r.startsWith(running + "/");
   });
   if (last != recent.end()) setRepo(*last);
+  else if (!running.isEmpty()) setRepo(running);
   else showRepo(robot.isEmpty() ? QString() : robot + ":~/");
   showStatus({});
   updateTopBar();
@@ -237,8 +239,19 @@ void MainWindow::joinYaml(Model & m)
   QString package;
   m.files.clear();
   for (auto & p : m.params) p.yaml = p.committed = {};
+  // Several files may have this node (another robot, a lesson): the one that agrees most with the values it started
+  // with is the one it was started from.
+  std::vector<std::pair<qsizetype, const YamlNode *>> found;
   for (const auto & y : yamlNodes_) {
     if (y.node != m.node) continue;
+    found.push_back({std::count_if(y.params.begin(), y.params.end(), [&](const auto & from) {
+      const auto it = m.baseline.find(from.name);
+      return it != m.baseline.end() && sameValue(it->second, from.value);
+    }), &y});
+  }
+  std::stable_sort(found.begin(), found.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+  for (const auto & [agree, file] : found) {
+    const YamlNode & y = *file;
     if (package.isEmpty()) package = y.package;
     for (const auto & from : y.params) {
       Param * p = m.find(from.name);

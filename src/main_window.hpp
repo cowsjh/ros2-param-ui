@@ -17,7 +17,7 @@ class QTreeWidgetItem;
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
-  explicit MainWindow(const QString & robot = {}, QWidget * parent = nullptr);
+  explicit MainWindow(const QString & robot = {}, const QString & running = {}, QWidget * parent = nullptr);
   ~MainWindow() override;
 
 protected:

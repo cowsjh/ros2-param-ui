@@ -7,8 +7,8 @@ QToolTip { background: #2c323a; border: 1px solid #434b56; padding: 4px; }
 #topBar, #bottomBar { background: #22272e; }
 #topBar { border-bottom: 1px solid #2c323a; }
 #bottomBar { border-top: 1px solid #2c323a; }
-#topBar[real="true"] { background: #9ccc65; border-bottom-color: #b5dd86; }
-#topBar[real="true"] QLabel { color: #1b2410; }
+#topBar[real="true"] { background: #4cd137; border-bottom-color: #7be36b; }
+#topBar[real="true"] QLabel { color: #0b2206; }
 #topBar QLabel#errorStatus { background: #b3261e; color: #ffffff; border-radius: 4px; padding: 2px 7px; }
 #realLabel { font-weight: 700; }
 #sidebar { background: #1f242a; }

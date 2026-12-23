@@ -54,6 +54,12 @@ private slots:
     qputenv("XDG_CONFIG_HOME", dir_.path().toLocal8Bit() + "/config");
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, dir_.path() + "/config");
     const QString pkg = dir_.path() + "/repo/ws/src/nav/";
+    // The same node in a file it was not started from, first by name.
+    QVERIFY(QDir().mkpath(dir_.path() + "/repo/lesson"));
+    QFile other(dir_.path() + "/repo/lesson/a.yaml");
+    QVERIFY(other.open(QIODevice::WriteOnly));
+    other.write("controller:\n  ros__parameters:\n    speed: 0.2\n    FollowPath:\n      gain: 0.1\n");
+    other.close();
     QVERIFY(QDir().mkpath(pkg + "config"));
     QFile xml(pkg + "package.xml"), yaml(pkg + "config/p.yaml");
     QVERIFY(xml.open(QIODevice::WriteOnly) && yaml.open(QIODevice::WriteOnly));

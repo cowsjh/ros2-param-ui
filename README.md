@@ -13,7 +13,7 @@ ROS 2 파라미터를 슬라이더·토글·드롭다운으로 바꾸는 Qt6 데
 ```bash
 param-ui              # 이 셸의 domain
 param-ui 77           # domain 77
-param-ui pa09         # 로봇 pa09. domain은 ssh로 물어본다
+param-ui pa09         # 로봇 pa09. domain과 실행 중인 레포는 ssh로 찾는다
 param-ui pa09 8       # 로봇과 domain을 직접 지정
 ```
 
