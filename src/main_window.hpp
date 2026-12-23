@@ -14,6 +14,7 @@
 namespace Ui { class MainWindow; }
 
 class PathEdit;
+class Explorer;
 class QTreeWidgetItem;
 
 class MainWindow : public QMainWindow {
@@ -62,6 +63,7 @@ private:
   void updateTopBar();
   void openSsh();
   void showErrors();
+  void explore();
   void showListMenu(const QPoint & at);
   void openFile(const QString & path, const QString & node, bool terminal);  // path: in the repo; at the node's section
   void fillTree();
@@ -94,6 +96,7 @@ private:
   std::map<QString, bool> open_;  // list groups the user opened or closed
   QString shownKey_, shownState_;
   RobotStatus status_;
+  Explorer * explorer_ = nullptr;
   QPointer<QPlainTextEdit> errorText_;  // while its window is open
   std::vector<ParamRow *> rows_;
   std::vector<std::pair<QWidget *, QString>> groups_;  // heading, group name

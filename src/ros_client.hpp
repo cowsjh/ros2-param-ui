@@ -2,6 +2,7 @@
 #include <QMap>
 #include <QObject>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -22,6 +23,14 @@ struct RobotStatus {
   QStringList errors;  // ERROR and FATAL lines on /rosout since the start: "19:34:05  node: text", at most 500
 };
 
+// Who talks to whom. Parameter services and the parts an action consists of are left out.
+struct RosGraph {
+  struct End { QString node, qos; };
+  struct Item { QString type; std::vector<End> out, in; };  // out: publishers or servers; in: subscribers, for an action its clients
+  std::map<QString, Item> topics, services, actions;
+  std::map<QString, bool> nodes;
+};
+
 // The ROS side: one node on ROS_DOMAIN_ID with its own thread. All signals and callbacks arrive in the GUI thread.
 class RosClient : public QObject {
   Q_OBJECT
@@ -29,6 +38,7 @@ public:
   explicit RosClient(QObject * parent = nullptr);
   ~RosClient() override;
 
+  RosGraph graph() const;
   void clearErrors();
   static bool thisMachineOnly();  // the ROS settings keep it from finding nodes elsewhere
   void load(const QString & node, std::function<void(const std::vector<Param> &, const QString & error)> done);

@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QSlider>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTest>
 #include <QTimer>
 #include <QTreeWidget>
@@ -21,6 +22,7 @@
 #include <sensor_msgs/msg/battery_state.hpp>
 #include <thread>
 
+#include "../src/interfaces.hpp"
 #include "../src/main_window.hpp"
 
 // The whole window against a real ROS node on a domain of its own.
@@ -261,6 +263,52 @@ private slots:
     if (!to.isEmpty()) text->window()->grab().save(to + "/errors.png");
     text->window()->close();
     QTRY_VERIFY(!child<QPlainTextEdit>("errorText"));
+  }
+
+  void explores()
+  {
+    const auto parsed = parseInterface("# About it\n\n# why\nstring s \"a # b\" # note\nPose[<=3] p\nint32 K=5\n---\nother_msgs/T t\n", "my");
+    QCOMPARE(parsed.comment, "About it");
+    QCOMPARE(parsed.parts.size(), 2u);
+    QCOMPARE(parsed.parts[0][0].value, "\"a # b\"");
+    QCOMPARE(parsed.parts[0][0].comment, "note");
+    QCOMPARE(parsed.parts[0][1].of, "my/msg/Pose");
+    QVERIFY(parsed.parts[0][2].constant && parsed.parts[0][2].value == "5");
+    QCOMPARE(parsed.parts[1][0].of, "other_msgs/msg/T");
+
+    child<QPushButton>("exploreButton")->click();
+    auto * list = child<QListWidget>("explorerList");
+    auto * text = child<QTextBrowser>("explorerText");
+    auto names = [&] {
+      QStringList all;
+      for (int i = 0; i < list->count(); ++i) all << list->item(i)->text();
+      return all;
+    };
+    QTRY_VERIFY(names().contains("/battery_state"));
+    QVERIFY(!names().join(' ').contains("param_ui"));
+    list->setCurrentRow(int(names().indexOf("/battery_state")));
+    QString page = text->toPlainText();
+    QVERIFY(page.contains("/controller") && page.contains("voltage") && page.contains("nanosec"));  // down to the stamp in the header
+    const QString to = qEnvironmentVariable("PARAM_UI_SHOTS");
+    if (!to.isEmpty()) text->window()->grab().save(to + "/explore.png");
+
+    // From the topic to its node, a type inside its message, that type's package, and back.
+    emit text->anchorClicked(QUrl("node:/controller"));
+    QVERIFY(text->toPlainText().contains("/battery_state"));
+    QCOMPARE(list->currentItem()->text(), "/controller");
+    emit text->anchorClicked(QUrl("type:std_msgs/msg/Header"));
+    QVERIFY(text->toPlainText().contains("frame_id"));
+    emit text->anchorClicked(QUrl("package:sensor_msgs"));
+    QVERIFY(text->toPlainText().contains("msg/BatteryState") && text->toPlainText().contains("msg/LaserScan"));
+    child<QPushButton>("explorerBack")->click();
+    child<QPushButton>("explorerBack")->click();
+    QCOMPARE(list->currentItem()->text(), "/controller");
+    emit text->anchorClicked(QUrl("type:nav2_msgs/action/NavigateToPose"));
+    page = text->toPlainText();
+    QVERIFY(page.contains("not installed") || (page.contains("Goal") && page.contains("Feedback") && page.contains("orientation")));
+    emit text->anchorClicked(QUrl("type:no_such_msgs/msg/X"));
+    QVERIFY(text->toPlainText().contains("not installed"));
+    text->window()->close();
   }
 
   void listsByFile()

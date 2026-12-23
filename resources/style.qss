@@ -58,7 +58,7 @@ QSlider::handle:horizontal:focus { background: #ffffff; border: 2px solid #4a9ff
 QTreeWidget { background: #1f242a; border: none; outline: 0; }
 QTreeWidget::item { padding: 5px 4px; border: none; }
 QTreeWidget::item:hover { background: #262c33; }
-QTreeWidget::item:selected { background: #2f5f92; color: #ffffff; }
+QTreeWidget::item:selected, QListWidget::item:selected { background: #2f5f92; color: #ffffff; }
 
 QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar::handle:vertical { background: #38404a; border-radius: 5px; min-height: 30px; }
@@ -80,3 +80,7 @@ QMenu::item:selected { background: #2f5f92; }
 QListWidget { background: #14171b; border: 1px solid #38404a; border-radius: 4px; outline: 0; }
 QListWidget::indicator { width: 14px; height: 14px; border: 1px solid #626c78; border-radius: 3px; background: #1b1f24; }
 QListWidget::indicator:checked { background: #2f7fd1; border-color: #4a9ff0; image: url(:/check.svg); }
+QWidget#explorer { background: #1b1f24; }
+QTextBrowser { background: #1b1f24; border: none; }
+QPushButton[role="kind"] { padding: 4px 8px; }
+#explorerList::item { padding: 4px 2px; }

@@ -216,6 +216,53 @@ struct RosClient::Impl {
   void lookNodes(const std::map<std::string, std::vector<std::string>> & services);
 };
 
+RosGraph RosClient::graph() const
+{
+  RosGraph g;
+  auto & node = *d_->node;
+  auto ends = [](const std::vector<rclcpp::TopicEndpointInfo> & all) {
+    std::vector<RosGraph::End> result;
+    for (const auto & e : all) {
+      const QString ns = QString::fromStdString(e.node_namespace()), name = QString::fromStdString(e.node_name());
+      if (name.startsWith("param_ui_")) continue;
+      QStringList qos{e.qos_profile().reliability() == rclcpp::ReliabilityPolicy::Reliable ? "reliable" : "best effort"};
+      if (e.qos_profile().durability() == rclcpp::DurabilityPolicy::TransientLocal) qos << "transient local";
+      result.push_back({ns + (ns.endsWith('/') ? "" : "/") + name, qos.join(", ")});
+    }
+    return result;
+  };
+  for (const auto & [n, types] : node.get_topic_names_and_types()) {
+    const QString name = QString::fromStdString(n), type = QString::fromStdString(types.front());
+    const bool feedback = name.endsWith("/_action/feedback");
+    if (name.contains("/_") && !feedback) continue;
+    RosGraph::Item item{type, ends(node.get_publishers_info_by_topic(n)), ends(node.get_subscriptions_info_by_topic(n))};
+    if (item.out.empty() && item.in.empty()) continue;  // only this program
+    if (feedback) {
+      item.type.remove(QRegularExpression("_FeedbackMessage$"));
+      g.actions[name.chopped(int(strlen("/_action/feedback")))] = item;
+    } else {
+      g.topics[name] = item;
+    }
+  }
+  for (const auto & full : node.get_node_names()) {
+    const QString name = QString::fromStdString(full);
+    if (name.section('/', -1).startsWith("param_ui_") || name.section('/', -1).startsWith('_')) continue;
+    g.nodes[name] = true;
+    const auto cut = full.rfind('/');
+    try {
+      for (const auto & [s, types] : node.get_service_names_and_types_by_node(full.substr(cut + 1), cut == 0 ? "/" : full.substr(0, cut))) {
+        const QString service = QString::fromStdString(s), type = QString::fromStdString(types.front());
+        if (service.contains("/_") || type.startsWith("rcl_interfaces/srv/") || type.startsWith("type_description_interfaces/")) continue;
+        g.services[service].type = type;
+        g.services[service].out.push_back({name, {}});
+      }
+    } catch (const std::exception &) {
+      // it has just gone
+    }
+  }
+  return g;
+}
+
 void RosClient::clearErrors()
 {
   d_->status.errors.clear();

@@ -25,6 +25,7 @@
 #include <functional>
 
 #include "build_dialog.hpp"
+#include "explorer.hpp"
 #include "path_delegate.hpp"
 #include "path_edit.hpp"
 #include "preferences.hpp"
@@ -96,6 +97,7 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
   connect(ui_->nodeTree, &QTreeWidget::itemClicked, this, [](QTreeWidgetItem * item) {
     if (item->childCount()) item->setExpanded(!item->isExpanded());
   });
+  connect(ui_->exploreButton, &QPushButton::clicked, this, &MainWindow::explore);
   connect(ui_->errorStatus, &QPushButton::clicked, this, &MainWindow::showErrors);
   ui_->nodeTree->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(ui_->nodeTree, &QTreeWidget::customContextMenuRequested, this, &MainWindow::showListMenu);
@@ -830,6 +832,19 @@ void MainWindow::showErrors()
   layout->addWidget(buttons);
   showStatus(status_);
   dialog->show();
+}
+
+void MainWindow::explore()
+{
+  if (!explorer_) {
+    explorer_ = new Explorer([this] { return ros_.graph(); }, [this] {
+      Explorer::Packages packages;
+      for (const auto & [key, m] : live_) if (m.present) packages[m.node] = m.package;
+      return packages;
+    }, this);
+  }
+  explorer_->show();
+  explorer_->activateWindow();
 }
 
 void MainWindow::openSsh()

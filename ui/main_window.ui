@@ -154,6 +154,16 @@
         </spacer>
        </item>
        <item>
+        <widget class="QPushButton" name="exploreButton">
+         <property name="toolTip">
+          <string>Topics, nodes, services, actions, packages and their interfaces</string>
+         </property>
+         <property name="text">
+          <string>Explore</string>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QLabel" name="linkStatus">
          <property name="text">
           <string />
