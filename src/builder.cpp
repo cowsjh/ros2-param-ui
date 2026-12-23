@@ -7,6 +7,14 @@
 
 #include "ssh.hpp"
 
+Builder::~Builder()
+{
+  if (!build_) return;
+  build_->disconnect(this);
+  cancel();
+  build_->waitForFinished(3000);
+}
+
 QStringList BuildScan::stalePackages() const
 {
   QStringList names;
@@ -92,8 +100,9 @@ QProcess * Builder::start(const QString & repo, const QString & script, bool ter
   auto * p = new QProcess(this);
   p->setProcessChannelMode(terminal ? QProcess::MergedChannels : QProcess::SeparateChannels);
   if (const auto remote = RemotePath::parse(repo)) {
-    // The build gets a terminal, so that Ctrl+C or a lost connection stops it on the other side too.
-    p->start("ssh", (terminal ? QStringList{"-tt"} : QStringList{}) + sshArgs(remote->host, "bash -c " + shellQuote(script)));
+    // The build gets a terminal, so that Ctrl+C or a lost connection stops it on the other side too, and a connection
+    // of its own: over a shared one ssh turns the terminal's Ctrl+C off.
+    p->start("ssh", (terminal ? QStringList{"-tt", "-o", "ControlPath=none"} : QStringList{}) + sshArgs(remote->host, "bash -c " + shellQuote(script)));
   } else {
     p->setChildProcessModifier([] { ::setsid(); });  // own group: cancel reaches colcon and the compilers
     p->start("bash", {"-c", script});

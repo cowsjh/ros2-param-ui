@@ -10,6 +10,9 @@ SaveDialog::SaveDialog(const std::vector<Item> & items, QWidget * parent) : QDia
 {
   setWindowTitle(tr("Save to YAML"));
   resize(760, 380);
+  list_->setSpacing(4);
+  list_->setSelectionMode(QAbstractItemView::NoSelection);
+  list_->setFocusPolicy(Qt::StrongFocus);
   for (const auto & i : items_) {
     auto * row = new QListWidgetItem(QString("%1  %2:  %3  >  %4").arg(i.edit.node, i.edit.param, toText(i.old), toText(i.edit.value)), list_);
     row->setToolTip(i.edit.file);

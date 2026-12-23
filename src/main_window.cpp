@@ -11,6 +11,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QTimer>
 #include <algorithm>
 
 #include "build_dialog.hpp"
@@ -22,6 +23,7 @@
 
 namespace {
 constexpr int kRecentRepos = 8;
+constexpr int kLoadsAtOnce = 3;
 enum PresetAction { kUse, kSave, kDelete };
 
 QString groupOf(const QString & name) { return name.section('.', 0, -2); }
@@ -100,6 +102,16 @@ MainWindow::MainWindow(QWidget * parent)
     p->value = value;
     if (auto * r = live() ? row(node, name) : nullptr) r->showValue(value);
     updateChanges();
+  });
+  auto * settle = new QTimer(this);  // they come in bursts
+  settle->setSingleShot(true);
+  settle->setInterval(700);
+  connect(settle, &QTimer::timeout, this, &MainWindow::loadNextNode);
+  connect(&ros_, &RosClient::parametersAdded, this, [this, settle](const QString & node) {
+    const auto it = live_.find(node);
+    if (it == live_.end()) return;
+    it->second.stale = true;
+    settle->start();
   });
   setupBuild();
   setRepo({});
@@ -243,16 +255,18 @@ void MainWindow::takeNodes(const std::vector<LiveNode> & nodes)
   loadNextNode();
 }
 
-// One node after the other, the selected one first: a Pi on Wi-Fi should not get all questions at once.
+// A few nodes at a time, the selected one first: a Pi on Wi-Fi should not get all questions at once.
 void MainWindow::loadNextNode()
 {
   Model * next = nullptr;
+  int busy = 0;
   for (auto & [key, m] : live_) {
-    if (m.loading) return;
-    if (m.present && !m.loaded && m.error.isEmpty() && (!next || key == liveKey_)) next = &m;
+    busy += m.loading;
+    if (!m.loading && m.present && (!m.loaded || m.stale) && m.error.isEmpty() && (!next || key == liveKey_)) next = &m;
   }
-  if (!next) return;
+  if (!next || busy >= kLoadsAtOnce) return;
   next->loading = true;
+  next->stale = false;
   ros_.load(next->node, [this, key = next->node](const std::vector<Param> & params, const QString & error) {
     Model & m = live_[key];
     m.loading = false;
@@ -267,10 +281,11 @@ void MainWindow::loadNextNode()
       joinYaml(m);
       fillTree();
     }
-    if (live() && key == liveKey_) showNode();
+    if (live() && key == liveKey_) showNode(true);
     updateChanges();
     loadNextNode();
   });
+  loadNextNode();
 }
 
 void MainWindow::showStatus(const RobotStatus & s)
@@ -325,7 +340,7 @@ void MainWindow::fillTree()
     top->setFlags(Qt::ItemIsEnabled);
     for (const auto & [key, m] : nodes) {
       QString name = m->node.startsWith('/') ? m->node.mid(1) : m->node;
-      if (uses[m->node] > 1) name += "  (" + m->file.section('/', -1) + ")";
+      if (uses[m->node] > 1) name += "  (" + m->file.section('/', m->node.startsWith('/') ? -1 : -2, m->node.startsWith('/') ? -1 : -2) + ")";
       auto * item = new QTreeWidgetItem(top, {name});
       item->setData(0, Qt::UserRole, key);
       item->setData(0, Qt::UserRole + 1, name);
@@ -417,7 +432,9 @@ void MainWindow::applyFilter()
     const auto & p = r->param();
     const bool differs = r->changed() || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
     const bool pass = ui_->allButton->isChecked() || (ui_->favoriteButton->isChecked() && p.favorite) || (ui_->changedButton->isChecked() && differs);
-    r->setVisible(pass && p.name.contains(find, Qt::CaseInsensitive));
+    // ROS adds a dozen read-only qos_overrides to every node: only for those who search for them.
+    const bool noise = find.isEmpty() && p.name.startsWith("qos_overrides.");
+    r->setVisible(pass && !noise && p.name.contains(find, Qt::CaseInsensitive));
   }
   for (auto & [head, name] : groups_)
     head->setVisible(std::any_of(rows_.begin(), rows_.end(), [&, g = name](auto * r) {

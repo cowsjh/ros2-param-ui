@@ -36,7 +36,7 @@ class Builder : public QObject {
   Q_OBJECT
 public:
   using QObject::QObject;
-  ~Builder() override { cancel(); }
+  ~Builder() override;
   static QString scanScript(const QString & dir);
   static QString buildScript(const BuildScan & scan, const BuildSettings & settings);  // empty: nothing to build
 

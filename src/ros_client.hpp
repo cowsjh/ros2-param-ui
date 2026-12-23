@@ -37,6 +37,7 @@ public:
 signals:
   void nodesChanged(const std::vector<LiveNode> & nodes);  // those with parameters
   void parameterChanged(const QString & node, const QString & name, const QVariant & value);  // by anyone
+  void parametersAdded(const QString & node);  // Nav2 servers declare most of theirs when they are configured
   void statusChanged(const RobotStatus & status);
 
 private:

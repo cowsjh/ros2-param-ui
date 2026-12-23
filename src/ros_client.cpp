@@ -230,6 +230,8 @@ RosClient::RosClient(QObject * parent) : QObject(parent), d_(new Impl)
 
   d_->fixed.push_back(d_->node->create_subscription<rcl_interfaces::msg::ParameterEvent>("/parameter_events", rclcpp::ParameterEventsQoS(),
     [this](const rcl_interfaces::msg::ParameterEvent::ConstSharedPtr e) {
+      if (!e->new_parameters.empty() || !e->deleted_parameters.empty())
+        d_->gui([this, node = QString::fromStdString(e->node)] { emit parametersAdded(node); });
       for (const auto & c : e->changed_parameters) {
         Param p;
         if (!readValue(c.value, p)) continue;

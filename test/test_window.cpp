@@ -149,6 +149,14 @@ private slots:
     QTRY_COMPARE(row("FollowPath.mode")->param().value.toString(), "slow");
   }
 
+  void showsParametersDeclaredLater()
+  {
+    QVERIFY(!row("FollowPath.late"));
+    node_->declare_parameter("FollowPath.late", 3);
+    QTRY_VERIFY(row("FollowPath.late"));
+    QVERIFY(row("speed")->changed());  // the start values are still known
+  }
+
   void savesTickedValuesToYaml()
   {
     QTimer::singleShot(300, this, [this] {

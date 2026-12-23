@@ -1,0 +1,20 @@
+# param_ui
+
+ROS 2 파라미터를 슬라이더·토글·드롭다운으로 바꾸는 Qt6 데스크톱 앱 (ROS 2 Lyrical).
+
+- **Runtime**: 실행 중인 node의 파라미터를 바로 바꾼다. domain과 discovery 설정은 앱을 연 셸의 것을 쓴다.
+- **YAML**: 레포의 yaml 파일을 고친다. 값의 글자만 바꾸고 주석과 서식은 그대로 둔다.
+- **Repo**: 폴더 경로 또는 `host:경로`(ssh 키 필요). `Tab`으로 완성한다.
+- **Build**: `src`와 install의 yaml이 다른 패키지만 `colcon build`한다. install의 파일은 직접 고치지 않는다.
+
+## 빌드
+
+```bash
+source /opt/ros/lyrical/setup.bash
+cmake -S . -B build && cmake --build build -j8
+ctest --test-dir build -j8 --output-on-failure
+```
+
+화면 배치는 `ui/*.ui`(Qt Designer), 색은 `resources/style.qss`에서 고친다.
+
+![Runtime](docs/runtime.png)

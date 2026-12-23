@@ -29,6 +29,7 @@ private:
     QString node, package;
     QString file;  // YAML mode
     bool remote = false, present = true, loading = false, loaded = false;
+    bool stale = false;  // loaded, but it has declared more since
     QString error;
     std::vector<Param> params;
     std::map<QString, QVariant> baseline;  // what undo goes back to: first seen live, or the file's value
