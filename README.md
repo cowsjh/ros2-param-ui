@@ -5,6 +5,7 @@ ROS 2 파라미터를 슬라이더·토글·드롭다운으로 바꾸는 Qt6 데
 - **Runtime**: 실행 중인 node의 파라미터를 바로 바꾼다. domain과 discovery 설정은 앱을 연 셸의 것을 쓴다.
 - **YAML**: 레포의 yaml 파일을 고친다. 값의 글자만 바꾸고 주석과 서식은 그대로 둔다.
 - **Repo**: 폴더 경로 또는 `host:경로`(ssh 키 필요). `Tab`으로 완성한다.
+- **목록**: `Node`는 node별, `File`은 yaml 파일별로 묶는다. 우클릭하면 파일을 VS Code나 터미널에서 연다.
 - **Preset**: `Default`는 마지막 git 커밋의 yaml 값이다(launch 파일이 정한 값은 시작 값). 즐겨찾기와 바꾼 값을 묶어 따로 저장할 수 있다.
 - **Build**: `src`와 install의 yaml이 다른 패키지만 `colcon build`한다. install의 파일은 직접 고치지 않는다.
 

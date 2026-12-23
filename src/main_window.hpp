@@ -1,5 +1,7 @@
 #pragma once
 #include <QMainWindow>
+#include <QPlainTextEdit>
+#include <QPointer>
 #include <map>
 #include <memory>
 #include <vector>
@@ -26,7 +28,8 @@ protected:
 private:
   // A node as shown: a running one, or its section in a YAML file. param.value is the live value or the unsaved edit.
   struct Model {
-    QString node, package;
+    QString node, package, packageDir;
+    QString from;  // live: the YAML file it was started from, as far as the values tell
     QString file;  // YAML mode
     bool remote = false, present = true, loading = false, loaded = false;
     bool stale = false;  // loaded, but it has declared more since
@@ -35,6 +38,7 @@ private:
     std::map<QString, QVariant> baseline;  // what undo goes back to: first seen live, or the file's value
     std::map<QString, QString> files;  // param -> YAML file holding it
     Param * find(const QString & name);
+    QString yamlFile() const { return file.isEmpty() ? from : file; }  // empty: none
     bool changed(const Param & p) const;
     QVariant standard(const Param & p) const;  // what the Default preset sets
   };
@@ -57,6 +61,9 @@ private:
 
   void updateTopBar();
   void openSsh();
+  void showErrors();
+  void showListMenu(const QPoint & at);
+  void openFile(const QString & path, const QString & node, bool terminal);  // path: in the repo; at the node's section
   void fillTree();
   void showNode(bool again = false);
   void applyFilter();
@@ -84,8 +91,10 @@ private:
   Models live_, yaml_;
   QString liveKey_, yamlKey_;  // selected node of each mode
   std::vector<YamlNode> yamlNodes_;
+  std::map<QString, bool> open_;  // list groups the user opened or closed
   QString shownKey_, shownState_;
   RobotStatus status_;
+  QPointer<QPlainTextEdit> errorText_;  // while its window is open
   std::vector<ParamRow *> rows_;
   std::vector<std::pair<QWidget *, QString>> groups_;  // heading, group name
   RosClient ros_;

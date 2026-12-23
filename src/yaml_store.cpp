@@ -377,7 +377,8 @@ while IFS= read -r file; do
   now=$(base64 -w0 "$file")
   committed=$(git -C "${file%/*}" show "HEAD:./${file##*/}" 2>/dev/null | base64 -w0)
   [ "$committed" = "$now" ] && committed=
-  printf '%s\t%s\t%s\t%s\n' "$name" "${file#./}" "$now" "$committed"
+  [ -n "$name" ] || dir=
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "${file#./}" "$now" "$committed" "${dir#./}"
 done
 )sh";
   run(this, repo, script, {}, [this, generation, done](int code, const QByteArray & out, const QString & error) {
@@ -386,10 +387,13 @@ done
     if (code != 0) result.error = error;
     for (const auto & line : out.split('\n')) {
       const auto f = line.split('\t');
-      if (f.size() != 4) continue;
+      if (f.size() != 5) continue;
       const QString file = QString::fromUtf8(f[1]);
       QString why;
-      for (auto & n : parseYaml(QByteArray::fromBase64(f[2]), file, QString::fromUtf8(f[0]), &why)) result.nodes.push_back(std::move(n));
+      for (auto & n : parseYaml(QByteArray::fromBase64(f[2]), file, QString::fromUtf8(f[0]), &why)) {
+        n.packageDir = QString::fromUtf8(f[4]);
+        result.nodes.push_back(std::move(n));
+      }
       if (!f[3].isEmpty()) {
         QString ignored;
         for (const auto & old : parseYaml(QByteArray::fromBase64(f[3]), file, {}, &ignored))

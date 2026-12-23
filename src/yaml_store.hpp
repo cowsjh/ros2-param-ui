@@ -12,6 +12,7 @@ struct YamlNode {
   QString file;  // relative to the repo
   QString node;  // "/controller_server", "/local_costmap/local_costmap"; the file name for a YAML without ros__parameters
   std::vector<Param> params;  // value and yaml both hold the file's value, note its comment
+  QString packageDir = {};  // the folder of that package.xml, relative to the repo
 };
 
 struct YamlEdit {

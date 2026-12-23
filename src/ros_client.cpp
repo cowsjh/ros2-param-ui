@@ -3,6 +3,7 @@
 #include <rmw/rmw.h>
 #include <unistd.h>
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
@@ -215,6 +216,12 @@ struct RosClient::Impl {
   void lookNodes(const std::map<std::string, std::vector<std::string>> & services);
 };
 
+void RosClient::clearErrors()
+{
+  d_->status.errors.clear();
+  emit statusChanged(d_->status);
+}
+
 bool RosClient::thisMachineOnly()
 {
   const QByteArray range = qgetenv("ROS_AUTOMATIC_DISCOVERY_RANGE");
@@ -243,9 +250,9 @@ RosClient::RosClient(QObject * parent) : QObject(parent), d_(new Impl)
   d_->fixed.push_back(d_->node->create_subscription<rcl_interfaces::msg::Log>("/rosout", rclcpp::QoS(100),
     [this](const rcl_interfaces::msg::Log::ConstSharedPtr m) {
       if (m->level < rcl_interfaces::msg::Log::ERROR) return;
-      d_->gui([this, text = QString::fromStdString(m->name + ": " + m->msg)] {
-        ++d_->status.errors;
-        d_->status.lastError = text;
+      d_->gui([this, at = qint64(m->stamp.sec), text = QString::fromStdString(m->name + ": " + m->msg)] {
+        d_->status.errors << QDateTime::fromSecsSinceEpoch(at).toString("HH:mm:ss  ") + text;
+        if (d_->status.errors.size() > 500) d_->status.errors.removeFirst();
       });
     }));
 

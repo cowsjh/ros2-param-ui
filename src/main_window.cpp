@@ -10,11 +10,22 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QApplication>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QMenu>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QDialogButtonBox>
+#include <QVBoxLayout>
 #include <QStyle>
 #include <QTimer>
+#include <QTreeWidgetItemIterator>
 #include <algorithm>
+#include <functional>
 
 #include "build_dialog.hpp"
+#include "path_delegate.hpp"
 #include "path_edit.hpp"
 #include "preferences.hpp"
 #include "save_dialog.hpp"
@@ -24,6 +35,8 @@
 namespace {
 constexpr int kRecentRepos = 8;
 constexpr int kLoadsAtOnce = 3;
+// What an item of the list holds: a node its key and name, a group its id and its file or folder in the repo.
+constexpr int kKeyRole = Qt::UserRole, kNameRole = Qt::UserRole + 1, kGroupRole = Qt::UserRole + 3, kFileRole = Qt::UserRole + 4;
 enum PresetAction { kUse, kSave, kDelete, kDefault };
 
 QString groupOf(const QString & name) { return name.section('.', 0, -2); }
@@ -62,7 +75,7 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
 : QMainWindow(parent), ui_(new Ui::MainWindow), domain_(qEnvironmentVariableIntValue("ROS_DOMAIN_ID"))
 {
   ui_->setupUi(this);
-  ui_->splitter->setSizes({250, 950});
+  ui_->splitter->setSizes({330, 870});
   ui_->splitter->setStretchFactor(1, 1);
   auto * mode = new QButtonGroup(this);
   mode->addButton(ui_->runtimeButton);
@@ -78,6 +91,24 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
     connect(b, &QPushButton::toggled, this, &MainWindow::applyFilter);
   }
   connect(ui_->searchEdit, &QLineEdit::textChanged, this, &MainWindow::applyFilter);
+  ui_->nodeTree->setItemDelegate(new PathDelegate(this));
+  ui_->nodeTree->setExpandsOnDoubleClick(false);  // one click on a package or file does it
+  connect(ui_->nodeTree, &QTreeWidget::itemClicked, this, [](QTreeWidgetItem * item) {
+    if (item->childCount()) item->setExpanded(!item->isExpanded());
+  });
+  connect(ui_->errorStatus, &QPushButton::clicked, this, &MainWindow::showErrors);
+  ui_->nodeTree->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(ui_->nodeTree, &QTreeWidget::customContextMenuRequested, this, &MainWindow::showListMenu);
+  auto remember = [this](QTreeWidgetItem * item) {
+    if (ui_->searchEdit->text().trimmed().isEmpty()) open_[item->data(0, kGroupRole).toString()] = item->isExpanded();
+  };
+  connect(ui_->nodeTree, &QTreeWidget::itemExpanded, this, remember);
+  connect(ui_->nodeTree, &QTreeWidget::itemCollapsed, this, remember);
+  (QSettings("param_ui", "param_ui").value("listByFile").toBool() ? ui_->byFileButton : ui_->byNodeButton)->setChecked(true);
+  connect(ui_->byFileButton, &QPushButton::toggled, this, [this](bool on) {
+    QSettings("param_ui", "param_ui").setValue("listByFile", on);
+    fillTree();
+  });
   connect(ui_->nodeTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem * item) {
     if (!item || item->data(0, Qt::UserRole).toString().isEmpty()) return;
     (live() ? liveKey_ : yamlKey_) = item->data(0, Qt::UserRole).toString();
@@ -211,6 +242,7 @@ void MainWindow::takeYaml(const YamlRepo & loaded)
     Model m;
     m.node = n.node;
     m.package = n.package;
+    m.packageDir = n.packageDir;
     m.file = n.file;
     m.loaded = true;
     m.params = n.params;
@@ -236,7 +268,7 @@ void MainWindow::takeYaml(const YamlRepo & loaded)
 
 void MainWindow::joinYaml(Model & m)
 {
-  QString package;
+  QString package, packageDir;
   m.files.clear();
   for (auto & p : m.params) p.yaml = p.committed = {};
   // Several files may have this node (another robot, a lesson): the one that agrees most with the values it started
@@ -250,9 +282,10 @@ void MainWindow::joinYaml(Model & m)
     }), &y});
   }
   std::stable_sort(found.begin(), found.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+  m.from = found.empty() ? QString() : found.front().second->file;
   for (const auto & [agree, file] : found) {
     const YamlNode & y = *file;
-    if (package.isEmpty()) package = y.package;
+    if (package.isEmpty()) package = y.package, packageDir = y.packageDir;
     for (const auto & from : y.params) {
       Param * p = m.find(from.name);
       if (!p || m.files.count(p->name) || from.readOnly) continue;
@@ -263,6 +296,7 @@ void MainWindow::joinYaml(Model & m)
     }
   }
   if (!package.isEmpty()) m.package = package;
+  m.packageDir = packageDir;
 }
 
 void MainWindow::takeNodes(const std::vector<LiveNode> & nodes)
@@ -331,9 +365,16 @@ void MainWindow::showStatus(const RobotStatus & s)
   ui_->speedStatus->setText(s.speed ? QString("%1 m/s").arg(*s.speed, 0, 'f', 2) : QString());
   ui_->scanStatus->setText(s.scan ? QString("%1 %2 Hz").arg(s.scanTopic).arg(*s.scan, 0, 'f', 0) : QString());
   ui_->navStatus->setText(s.nav.isEmpty() ? QString() : "Nav2 " + s.nav);
-  ui_->errorStatus->setText(s.errors ? count(s.errors, "error") : QString());
-  ui_->errorStatus->setToolTip(s.lastError);
-  for (auto * l : {ui_->linkStatus, ui_->batteryStatus, ui_->speedStatus, ui_->scanStatus, ui_->navStatus, ui_->errorStatus})
+  ui_->errorStatus->setText(s.errors.isEmpty() ? QString() : count(s.errors.size(), "error"));
+  ui_->errorStatus->setVisible(live() && !s.errors.isEmpty());
+  QStringList last;
+  for (const auto & e : s.errors.mid(qMax<qsizetype>(0, s.errors.size() - 10))) last << (e.size() > 150 ? e.left(150) + "…" : e).toHtmlEscaped();
+  ui_->errorStatus->setToolTip("<p style='white-space:pre'>" + last.join('\n') + "\n\n" + tr("Click for the full text") + "</p>");
+  if (errorText_ && errorText_->toPlainText() != s.errors.join('\n')) {
+    errorText_->setPlainText(s.errors.join('\n'));
+    errorText_->moveCursor(QTextCursor::End);
+  }
+  for (auto * l : {ui_->linkStatus, ui_->batteryStatus, ui_->speedStatus, ui_->scanStatus, ui_->navStatus})
     l->setVisible(live() && !l->text().isEmpty());
 }
 
@@ -355,36 +396,52 @@ void MainWindow::fillTree()
 {
   QSignalBlocker block(ui_->nodeTree);
   const int scroll = ui_->nodeTree->verticalScrollBar()->value();
-  QStringList closed;
-  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i)
-    if (!ui_->nodeTree->topLevelItem(i)->isExpanded()) closed << ui_->nodeTree->topLevelItem(i)->text(0);
+  const bool byFile = ui_->byFileButton->isChecked();
   ui_->nodeTree->clear();
 
   std::map<std::pair<bool, QString>, std::vector<std::pair<QString, const Model *>>> packages;  // unknown ones last
-  std::map<QString, int> uses;
-  for (const auto & [key, m] : models()) {
-    if (!m.present) continue;
-    packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
-    ++uses[m.node];
-  }
+  for (const auto & [key, m] : models())
+    if (m.present) packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
   QString & selected = live() ? liveKey_ : yamlKey_;
   if (!models().count(selected) && !packages.empty()) selected = packages.begin()->second.front().first;
+
+  auto group = [](auto * parent, const QString & name, const QString & path, const QString & id, const QString & file) {
+    auto * item = new QTreeWidgetItem(parent, {name});
+    item->setFlags(Qt::ItemIsEnabled);
+    item->setData(0, PathDelegate::kPathRole, path);
+    item->setData(0, kGroupRole, id);
+    item->setData(0, kFileRole, file);
+    item->setToolTip(0, file);
+    return item;
+  };
   for (const auto & [package, nodes] : packages) {
-    auto * top = new QTreeWidgetItem(ui_->nodeTree, {package.first ? tr("Unknown package") : package.second});
-    top->setFlags(Qt::ItemIsEnabled);
+    const QString name = !package.first ? package.second : live() ? tr("No YAML in this repo") : tr("Not in a package");
+    const QString dir = nodes.front().second->packageDir;
+    auto * top = group(ui_->nodeTree, name, dir, name, dir);
+    std::map<QString, QTreeWidgetItem *> files;
     for (const auto & [key, m] : nodes) {
-      QString name = m->node.startsWith('/') ? m->node.mid(1) : m->node;
-      if (uses[m->node] > 1) name += "  (" + m->file.section('/', m->node.startsWith('/') ? -1 : -2, m->node.startsWith('/') ? -1 : -2) + ")";
-      auto * item = new QTreeWidgetItem(top, {name});
-      item->setData(0, Qt::UserRole, key);
-      item->setData(0, Qt::UserRole + 1, name);
-      item->setToolTip(0, m->file.isEmpty() ? m->node : m->file);
+      const QString file = m->yamlFile();
+      const QString path = m->packageDir.isEmpty() ? file : file.mid(m->packageDir.size() + 1);
+      const QString folder = path.contains('/') ? path.section('/', 0, -2) : QString();
+      const bool isNode = m->node.startsWith('/');  // else a YAML file without nodes: it is its own entry
+      QTreeWidgetItem * parent = top;
+      if (byFile && isNode && !file.isEmpty()) {
+        auto & f = files[file];
+        if (!f) f = group(top, file.section('/', -1), folder, name + "\n" + file, file);
+        if (key == selected) open_.emplace(name + "\n" + file, true);
+        parent = f;
+      }
+      const QString text = isNode ? m->node.mid(1) : m->node;
+      auto * item = new QTreeWidgetItem(parent, {text});
+      item->setData(0, kKeyRole, key);
+      item->setData(0, kNameRole, text);
+      item->setData(0, PathDelegate::kPathRole, parent != top ? QString() : isNode ? path : folder);
+      item->setToolTip(0, file.isEmpty() ? m->node : file);
       if (key == selected) ui_->nodeTree->setCurrentItem(item);
     }
-    top->setExpanded(!closed.contains(top->text(0)));
   }
-  ui_->nodeTree->verticalScrollBar()->setValue(scroll);
   applyFilter();
+  ui_->nodeTree->verticalScrollBar()->setValue(scroll);
   updateChanges();
 }
 
@@ -463,31 +520,42 @@ void MainWindow::showNode(bool again)
 void MainWindow::applyFilter()
 {
   const QString find = ui_->searchEdit->text().trimmed();
+  auto has = [&find](const Param & p) { return p.name.contains(find, Qt::CaseInsensitive); };
+  auto named = [&find](const Model & m) {
+    return m.node.contains(find, Qt::CaseInsensitive) || m.yamlFile().section('/', -1).contains(find, Qt::CaseInsensitive);
+  };
+  // Found by its name or file, not by a parameter: all its parameters stay.
+  const bool whole = current() && named(*current()) && std::none_of(rows_.begin(), rows_.end(), [&](auto * r) { return has(r->param()); });
   for (auto * r : rows_) {
     const auto & p = r->param();
     const bool differs = r->changed() || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
     const bool pass = ui_->allButton->isChecked() || (ui_->favoriteButton->isChecked() && p.favorite) || (ui_->changedButton->isChecked() && differs);
     // ROS adds a dozen read-only qos_overrides to every node: only for those who search for them.
     const bool noise = find.isEmpty() && p.name.startsWith("qos_overrides.");
-    r->setVisible(pass && !noise && p.name.contains(find, Qt::CaseInsensitive));
+    r->setVisible(pass && !noise && (whole || has(p)));
   }
   for (auto & [head, name] : groups_)
     head->setVisible(std::any_of(rows_.begin(), rows_.end(), [&, g = name](auto * r) {
       return !r->isHidden() && groupOf(r->param().name) == g;
     }));
-  // The search covers every node: those without a match leave the list.
-  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i) {
-    auto * top = ui_->nodeTree->topLevelItem(i);
-    bool any = false;
-    for (int j = 0; j < top->childCount(); ++j) {
-      const auto it = models().find(top->child(j)->data(0, Qt::UserRole).toString());
-      const bool match = find.isEmpty() || (it != models().end() && (it->second.node.contains(find, Qt::CaseInsensitive) ||
-        std::any_of(it->second.params.begin(), it->second.params.end(), [&](const auto & p) { return p.name.contains(find, Qt::CaseInsensitive); })));
-      top->child(j)->setHidden(!match);
-      any |= match;
+  // The search covers every node: those without a match leave the list, and groups open to show the others.
+  QSignalBlocker block(ui_->nodeTree);
+  std::function<bool(QTreeWidgetItem *)> show = [&](QTreeWidgetItem * item) {
+    bool match = false;
+    const QString id = item->data(0, kGroupRole).toString();
+    if (id.isEmpty()) {
+      const auto it = models().find(item->data(0, kKeyRole).toString());
+      match = find.isEmpty() || (it != models().end() && (named(it->second) ||
+        std::any_of(it->second.params.begin(), it->second.params.end(), has)));
+    } else {
+      for (int i = 0; i < item->childCount(); ++i) match |= show(item->child(i));
+      const auto open = open_.find(id);
+      item->setExpanded(!find.isEmpty() || (open == open_.end() ? !item->parent() : open->second));  // files start closed
     }
-    top->setHidden(!any);
-  }
+    item->setHidden(!match);
+    return match;
+  };
+  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i) show(ui_->nodeTree->topLevelItem(i));
 }
 
 void MainWindow::updateChanges()
@@ -506,12 +574,12 @@ void MainWindow::updateChanges()
   ui_->revertAllButton->setEnabled(all);
   ui_->saveButton->setEnabled(unsaved);
   showIfDefault();
-  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i)
-    for (int j = 0; j < ui_->nodeTree->topLevelItem(i)->childCount(); ++j) {
-      auto * item = ui_->nodeTree->topLevelItem(i)->child(j);
-      const auto n = byKey[item->data(0, Qt::UserRole).toString()];
-      item->setText(0, item->data(0, Qt::UserRole + 1).toString() + (n ? QString("  • %1").arg(n) : QString()));
-    }
+  for (QTreeWidgetItemIterator it(ui_->nodeTree); *it; ++it) {
+    const QString key = (*it)->data(0, kKeyRole).toString();
+    if (key.isEmpty()) continue;
+    const auto n = byKey[key];
+    (*it)->setText(0, (*it)->data(0, kNameRole).toString() + (n ? QString("  • %1").arg(n) : QString()));
+  }
 }
 
 ParamRow * MainWindow::row(const QString & key, const QString & name) const
@@ -688,6 +756,82 @@ void MainWindow::usePreset(int index)
 }
 
 // A terminal on the machine the repo is on, already in the repo.
+void MainWindow::showListMenu(const QPoint & at)
+{
+  const auto * item = ui_->nodeTree->itemAt(at);
+  if (!item) return;
+  const auto model = models().find(item->data(0, kKeyRole).toString());
+  const bool isNode = model != models().end();
+  const QString path = isNode ? model->second.yamlFile() : item->data(0, kFileRole).toString();
+  const QString node = isNode && model->second.node.startsWith('/') ? model->second.node : QString();
+  QMenu menu(this);
+  if (path.isEmpty()) {
+    menu.addAction(isNode ? tr("No YAML file for this node") : tr("Several places: open one of its files"))->setEnabled(false);
+  } else {
+    const bool folder = !isNode && item->parent() == nullptr;
+    const bool code = !QStandardPaths::findExecutable("code").isEmpty();
+    const auto remote = RemotePath::parse(repo());
+    if (code || !remote)
+      menu.addAction((folder ? tr("Open folder") : tr("Open file")) + (code ? tr(" in VS Code") : QString()), this, [=, this] { openFile(path, node, false); });
+    if (!folder) menu.addAction(remote ? tr("Edit in a terminal on %1").arg(remote->host) : tr("Edit in a terminal"), this, [=, this] { openFile(path, node, true); });
+    menu.addAction(tr("Copy path"), this, [=, this] { QApplication::clipboard()->setText(repo() + "/" + path); });
+  }
+  menu.exec(ui_->nodeTree->viewport()->mapToGlobal(at));
+}
+
+void MainWindow::openFile(const QString & path, const QString & node, bool terminal)
+{
+  const auto remote = RemotePath::parse(repo());
+  const QString in = remote ? remote->path : repo();
+  // VS Code wants an absolute path, and only the machine it is on knows where ~ and the node's section are.
+  auto * p = new QProcess(this);
+  connect(p, &QProcess::errorOccurred, p, &QObject::deleteLater);
+  connect(p, &QProcess::finished, this, [=, this](int code) {
+    p->deleteLater();
+    const QStringList out = QString::fromUtf8(p->readAllStandardOutput()).split('\n');
+    if (code != 0 || out.size() < 2 || !out[0].startsWith('/')) {
+      QMessageBox::warning(this, windowTitle(), tr("Cannot open %1.").arg(path) + "\n" + QString::fromUtf8(p->readAllStandardError()).trimmed());
+      return;
+    }
+    const QString file = out[0], line = out[1].isEmpty() ? "1" : out[1];
+    bool started = false;
+    if (terminal) {
+      const QString edit = "nano +" + line + " " + shellQuote(file);
+      started = QProcess::startDetached("x-terminal-emulator", remote ? QStringList{"-e", "ssh", "-t", remote->host, edit} : QStringList{"-e", "nano", "+" + line, file});
+    } else if (!QStandardPaths::findExecutable("code").isEmpty()) {
+      const bool folder = file.endsWith('/');
+      started = QProcess::startDetached("code", (remote ? QStringList{"--remote", "ssh-remote+" + remote->host} : QStringList{}) +
+        (folder ? QStringList{file} : QStringList{"--goto", file + ":" + line}));
+    } else {
+      started = QDesktopServices::openUrl(QUrl::fromLocalFile(file));
+    }
+    if (!started) QMessageBox::warning(this, windowTitle(), tr("No program found to open %1.").arg(path));
+  });
+  startScript(*p, repo(), "cd " + shellPath(in) + " || exit 3; f=$PWD/" + shellQuote(path) + "; [ -e \"$f\" ] || { echo 'No such file' >&2; exit 1; }\n"
+    "[ -d \"$f\" ] && f=$f/; printf '%s\\n' \"$f\"\n"
+    "n=" + shellQuote(node.section('/', -1)) + "; [ -z \"$n\" ] || awk -v n=\"$n\" '{ k = $1; gsub(/[\"\\047:]/, \"\", k); sub(/^\\//, \"\", k) } k == n { print NR; exit }' \"$f\"\necho\n");
+}
+
+void MainWindow::showErrors()
+{
+  if (errorText_) return errorText_->window()->activateWindow();
+  auto * dialog = new QDialog(this);
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setWindowTitle(tr("Errors since this window was opened"));
+  dialog->resize(900, 360);
+  errorText_ = new QPlainTextEdit;
+  errorText_->setObjectName("errorText");
+  errorText_->setReadOnly(true);
+  auto * buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+  connect(buttons->addButton(tr("Clear"), QDialogButtonBox::ActionRole), &QPushButton::clicked, this, [this] { ros_.clearErrors(); });
+  connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+  auto * layout = new QVBoxLayout(dialog);
+  layout->addWidget(errorText_);
+  layout->addWidget(buttons);
+  showStatus(status_);
+  dialog->show();
+}
+
 void MainWindow::openSsh()
 {
   const auto remote = RemotePath::parse(repo());

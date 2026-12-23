@@ -7,9 +7,11 @@ QToolTip { background: #2c323a; border: 1px solid #434b56; padding: 4px; }
 #topBar, #bottomBar { background: #22272e; }
 #topBar { border-bottom: 1px solid #2c323a; }
 #bottomBar { border-top: 1px solid #2c323a; }
-#topBar[real="true"] { background: #4cd137; border-bottom-color: #7be36b; }
+#topBar[real="true"] { background: #99eb00; border-bottom-color: #b5f53d; }
 #topBar[real="true"] QLabel { color: #0b2206; }
-#topBar QLabel#errorStatus { background: #b3261e; color: #ffffff; border-radius: 4px; padding: 2px 7px; }
+QPushButton#errorStatus { background: #b3261e; color: #ffffff; border-color: #b3261e; padding: 2px 8px; }
+QPushButton#errorStatus:hover, QPushButton#errorStatus:focus { border-color: #ffffff; }
+#errorText { background: #14171b; border: 1px solid #38404a; font-family: "Ubuntu Mono", "DejaVu Sans Mono"; }
 #realLabel { font-weight: 700; }
 #sidebar { background: #1f242a; }
 

@@ -6,6 +6,8 @@
 #include <QLabel>
 #include <QInputDialog>
 #include <QListWidget>
+#include <QMenu>
+#include <QPlainTextEdit>
 #include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -242,6 +244,90 @@ private slots:
     MainWindow w("robot.invalid");
     QCOMPARE(w.findChild<QComboBox *>("repoBox")->currentText(), "robot.invalid:~/");  // none used there yet: not the PC's
     QVERIFY(!w.findChild<QPushButton *>("buildButton")->isEnabled());
+  }
+
+  void listsEveryError()
+  {
+    RCLCPP_ERROR(node_->get_logger(), "first <b> problem");
+    RCLCPP_ERROR(node_->get_logger(), "second problem");
+    auto * button = child<QPushButton>("errorStatus");
+    QTRY_COMPARE(button->text(), "2 errors");
+    QVERIFY(button->toolTip().contains("controller: first &lt;b&gt; problem") && button->toolTip().contains("second problem"));
+    button->click();
+    auto * text = child<QPlainTextEdit>("errorText");
+    QVERIFY(text && text->toPlainText().contains("controller: first <b> problem"));
+    QCOMPARE(text->toPlainText().count('\n'), 1);
+    const QString to = qEnvironmentVariable("PARAM_UI_SHOTS");
+    if (!to.isEmpty()) text->window()->grab().save(to + "/errors.png");
+    text->window()->close();
+    QTRY_VERIFY(!child<QPlainTextEdit>("errorText"));
+  }
+
+  void listsByFile()
+  {
+    child<QPushButton>("yamlButton")->click();
+    QTRY_VERIFY(!row("rate"));
+    auto * tree = child<QTreeWidget>("nodeTree");
+    auto find = [&](const QString & name) {
+      const auto found = tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+      return found.size() == 1 ? found[0] : nullptr;
+    };
+    auto path = [](QTreeWidgetItem * i) { return i->data(0, Qt::UserRole + 2).toString(); };
+    QCOMPARE(path(find("my_nav")), "ws/src/nav");
+    QCOMPARE(path(find("my_nav")->child(0)), "config/p.yaml");
+    QVERIFY(!find("p.yaml"));
+    shot("list_node");
+
+    child<QPushButton>("byFileButton")->click();
+    auto * file = find("p.yaml");
+    QVERIFY(file && file->parent()->text(0) == "my_nav");
+    QCOMPARE(path(file), "config");
+    QCOMPARE(file->child(0)->text(0), "controller");
+    file->setExpanded(false);
+    shot("list_file");
+
+    // Right click: a stand-in for VS Code writes down how it was called.
+    QVERIFY(QDir().mkpath(dir_.path() + "/bin"));
+    QFile code(dir_.path() + "/bin/code");
+    QVERIFY(code.open(QIODevice::WriteOnly));
+    code.write(("#!/bin/sh\necho \"$*\" > " + dir_.path() + "/called\n").toUtf8());
+    code.close();
+    QVERIFY(code.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QByteArray before = qgetenv("PATH");
+    qputenv("PATH", (dir_.path() + "/bin:").toUtf8() + before);
+    auto opened = [&](QTreeWidgetItem * item, int action) {
+      QFile::remove(dir_.path() + "/called");
+      QTimer::singleShot(200, this, [this, action] {
+        auto * menu = qobject_cast<QMenu *>(qApp->activePopupWidget());
+        menu->actions().at(action)->trigger();
+        menu->close();
+      });
+      emit tree->customContextMenuRequested(tree->visualItemRect(item).center());
+      QFile called(dir_.path() + "/called");
+      for (int i = 0; i < 50 && called.size() == 0; ++i) QTest::qWait(100);
+      return called.open(QIODevice::ReadOnly) ? QString::fromUtf8(called.readAll()).trimmed() : QString();
+    };
+    const QString repo = dir_.path() + "/repo/";
+    file->setExpanded(true);
+    QCOMPARE(opened(file, 0), "--goto " + repo + "ws/src/nav/config/p.yaml:1");
+    QCOMPARE(opened(file->child(0), 0), "--goto " + repo + "ws/src/nav/config/p.yaml:1");
+    QCOMPARE(opened(find("my_nav"), 0), repo + "ws/src/nav/");
+    qputenv("PATH", before);
+    file->setExpanded(false);
+
+    child<QLineEdit>("searchEdit")->setText("p.yaml");
+    QVERIFY(find("p.yaml")->isExpanded());
+    QVERIFY(find("a.yaml")->isHidden());
+    child<QLineEdit>("searchEdit")->clear();
+    QVERIFY(!find("p.yaml")->isExpanded());  // as the user left it
+    QVERIFY(!find("a.yaml")->isHidden());
+
+    // Running nodes are listed below the file they were started from.
+    child<QPushButton>("runtimeButton")->click();
+    QTRY_VERIFY(row("rate"));
+    QVERIFY(find("p.yaml") && find("p.yaml")->childCount() == 1 && !find("a.yaml"));
+    child<QPushButton>("byNodeButton")->click();
+    QVERIFY(!find("p.yaml"));
   }
 
   void longPathLeavesTheNodeListAlone()

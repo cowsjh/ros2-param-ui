@@ -19,8 +19,7 @@ struct RobotStatus {
   std::optional<double> scan;  // Hz
   QString scanTopic;
   QString nav;  // lifecycle state of bt_navigator, empty without Nav2
-  int errors = 0;  // ERROR and FATAL lines on /rosout since the start
-  QString lastError;
+  QStringList errors;  // ERROR and FATAL lines on /rosout since the start: "19:34:05  node: text", at most 500
 };
 
 // The ROS side: one node on ROS_DOMAIN_ID with its own thread. All signals and callbacks arrive in the GUI thread.
@@ -30,6 +29,7 @@ public:
   explicit RosClient(QObject * parent = nullptr);
   ~RosClient() override;
 
+  void clearErrors();
   static bool thisMachineOnly();  // the ROS settings keep it from finding nodes elsewhere
   void load(const QString & node, std::function<void(const std::vector<Param> &, const QString & error)> done);
   void set(const QString & node, const Param & param, const QVariant & value, std::function<void(const QString & error)> done);
