@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "elided_label.hpp"
 #include "toggle.hpp"
 
 namespace {
@@ -50,9 +51,9 @@ ParamRow::ParamRow(const Param & param, const QVariant & baseline, QWidget * par
 
   auto * names = new QVBoxLayout;
   names->setSpacing(2);
-  auto * name = label(param_.name.section('.', -1), "name");
+  auto * name = new ElidedLabel(param_.name.section('.', -1));
+  name->setProperty("role", "name");
   name->setToolTip(param_.name);
-  name->setTextInteractionFlags(Qt::TextSelectableByMouse);
   names->addWidget(name);
   if (!param_.note.isEmpty()) {
     auto * note = label(param_.note, "note");

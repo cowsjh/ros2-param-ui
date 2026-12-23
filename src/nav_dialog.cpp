@@ -4,6 +4,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QTimer>
@@ -33,6 +34,7 @@ NavDialog::NavDialog(RosClient & ros, std::function<QVariant(const QString &, co
   list_->setObjectName("navList");
   list_->setHeaderLabels({tr("Node"), tr("State"), tr("Last error since this program started")});
   list_->setRootIsDecorated(false);
+  list_->setUniformRowHeights(true);
   list_->header()->resizeSection(0, 220);
   list_->header()->resizeSection(1, 110);
   transform_ = new QLabel;
@@ -133,8 +135,8 @@ void NavDialog::refresh()
   QString at = base;
   for (size_t i = 0; i <= all.size() && at != global && all.count(at); ++i) at = all.at(at).parent;
   transform_->setVisible(!nodes.isEmpty());
-  transform_->setText(at == global ? tr("✓ TF from %1 to %2").arg(global, base) :
-    "<span style='color:#ff8a80'>" + tr("⚠ No TF from %1 to %2: it ends at %3. Nav2 cannot start without it. Set the 2D Pose Estimate in RViz.").arg(global, base, at).toHtmlEscaped() + "</span>");
+  transform_->setText(at == global ? tr("TF from %1 to %2 is there.").arg(global, base) :
+    "<span style='color:#ff8f8f'>" + tr("No TF from %1 to %2: it ends at %3. Nav2 cannot start without it. Set the 2D Pose Estimate in RViz.").arg(global, base, at).toHtmlEscaped() + "</span>");
 }
 
 void NavDialog::showState(const QString & node)
@@ -143,8 +145,17 @@ void NavDialog::showState(const QString & node)
     auto * item = list_->topLevelItem(i);
     if (item->text(0) != node) continue;
     const QString & s = states_[node];
-    item->setText(1, s == "active" ? "✓ active" : s.isEmpty() ? tr("⚠ no answer") : "○ " + s);
-    item->setForeground(1, s == "active" ? QColor(0xb5f53d) : s.isEmpty() ? QColor(0xff8a80) : QColor(0xf0b45a));
+    const QColor color = s == "active" ? 0x99eb00 : s.isEmpty() ? 0xff8f8f : 0xf0b454;
+    QPixmap dot(10, 10);
+    dot.fill(Qt::transparent);
+    QPainter p(&dot);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(color, 1.5));
+    if (s == "active") p.setBrush(color);
+    p.drawEllipse(QRectF(1, 1, 8, 8));
+    p.end();
+    item->setIcon(1, dot);
+    item->setText(1, s.isEmpty() ? tr("no answer") : s);
   }
 }
 

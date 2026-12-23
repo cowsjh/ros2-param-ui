@@ -90,3 +90,11 @@ QPushButton#navStatus { padding: 2px 8px; }
 #topBar QLabel#machineStatus[alert="true"] { background: #b3261e; color: #ffffff; border-radius: 4px; padding: 2px 8px; }
 QDialog { background: #1b1f24; }
 QHeaderView::section { background: #22272e; color: #8d98a5; border: none; border-bottom: 1px solid #2c323a; padding: 5px; }
+#allButton, #favoriteButton, #changedButton { min-height: 16px; max-height: 16px; }
+QDialog QTreeWidget { background: #14171b; border: 1px solid #38404a; }
+QListWidget::item { padding: 3px 2px; border: none; }
+QHeaderView { background: #22272e; }
+QListWidget::item:hover { background: #262c33; }
+SaveDialog QPushButton:default { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
+QPushButton#navRestart:enabled, QPushButton#sendButton:enabled { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
+#topBar[real="true"] QLabel#machineStatus[alert="true"] { color: #ffffff; }

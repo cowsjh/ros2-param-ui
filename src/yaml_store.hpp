@@ -26,6 +26,7 @@ struct YamlRepo {
   std::vector<YamlNode> nodes;
   QStringList warnings;  // files that could not be parsed, "path: reason"
   QString error;  // the repo itself could not be read
+  bool unreachable = false;  // because ssh got no connection
 };
 
 // Pure text functions, no I/O.

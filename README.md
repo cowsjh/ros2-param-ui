@@ -8,11 +8,11 @@ ROS 2 파라미터를 슬라이더·토글·드롭다운으로 바꾸는 Qt6 데
 - **목록**: `Node`는 node별, `File`은 yaml 파일별로 묶는다. 우클릭하면 파일을 VS Code나 터미널에서 연다.
 - **Explore**: topic, node, service, action, package를 고르면 서로 이어진 링크로 interface와 field까지 따라간다. field는 이 PC에 설치된 package에서 읽는다. topic을 고르면 Hz를 재고 메시지를 한 번 받아 값을 보인다. topic 이름이나 field를 누르면 다시 받는다.
 - **그래프**: Explore의 topic 화면에서 숫자 field를 우클릭하고 `Plot`을 누른다. 최대 6개를 한 축에 겹쳐 본다.
-- **호출·발행**: Explore의 `Call this service…`, `Publish a message…`. YAML로 쓰고, 보내기 전에 한 번 묻는다.
+- **호출·발행**: Explore에서 service나 topic을 고르고 오른쪽 위 `Call…`, `Publish…`를 누른다. YAML로 쓰고, 보내기 전에 한 번 묻는다.
 - **TF**: Explore의 `TF`. 끊긴 tree와 2초 넘게 갱신이 없는 frame을 빨갛게 표시한다.
 - **Nav2**: 상단의 `Nav2 …`를 누르면 node별 상태와 마지막 error가 나온다. `Restart Nav2`는 launch를 다시 하지 않고 재시작한다.
 - **비교**: Preset 목록의 `Compare…`. 실행 값, YAML, 마지막 commit, preset 중 둘을 골라 다른 값만 본다.
-- **로봇 상태**: Repo가 `host:경로`이면 disk, CPU, 온도를 10초마다 ssh로 읽는다. disk 90 %, 80 °C부터 빨갛게 표시한다.
+- **로봇 상태**: Repo가 `host:경로`이면 disk, 온도(마우스를 올리면 CPU, 메모리)를 10초마다 ssh로 읽는다. disk 90 %, 80 °C부터 빨갛게 표시한다.
 - **Preset**: `Default`는 마지막 git 커밋의 yaml 값이다(launch 파일이 정한 값은 시작 값). 즐겨찾기와 바꾼 값을 묶어 따로 저장할 수 있다.
 - **Build**: `src`와 install의 yaml이 다른 패키지만 `colcon build`한다. install의 파일은 직접 고치지 않는다.
 

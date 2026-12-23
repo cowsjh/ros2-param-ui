@@ -71,7 +71,9 @@ void fieldRows(const std::vector<Field> & fields, int depth, QStringList & rows,
     }
     rows << row({indent + name, f.of.isEmpty() ? dim(f.type) : a("type", f.of, f.type), value, dim(f.comment)});
     if (f.of.isEmpty() || depth >= kMaxDepth) continue;
-    const auto inner = loadInterface(f.of);
+    auto inner = loadInterface(f.of);
+    if (f.of == "builtin_interfaces/msg/Time" || f.of == "builtin_interfaces/msg/Duration")  // everyone knows these two
+      for (auto & part : inner.parts) for (auto & i : part) i.comment.clear();
     if (!inner.parts.empty()) fieldRows(inner.parts[0], depth + 1, rows, live, path + ".");
   }
 }
@@ -124,6 +126,15 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   bar->addWidget(backButton_);
   bar->addSpacing(8);
   bar->addWidget(rate_, 1);
+  send_ = new QPushButton;
+  send_->setObjectName("explorerSend");
+  bar->addWidget(send_);
+  connect(send_, &QPushButton::clicked, this, [this] {
+    const bool service = link_.startsWith("service:");
+    const QString name = link_.section(':', 1);
+    const auto & from = service ? graph_.services : graph_.topics;
+    if (const auto it = from.find(name); it != from.end()) (new SendDialog(ros_, service, name, it->second.type, this))->show();
+  });
   mainLayout->addLayout(bar);
   connect(rate_, &QLabel::linkActivated, this, [this] { measure(true); });
   mainLayout->addWidget(text_);
@@ -148,11 +159,6 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   });
   connect(text_, &QTextBrowser::anchorClicked, this, [this](const QUrl & url) {
     if (url.scheme() == "once") receive(url.path());
-    else if (url.scheme() == "send") {
-      const QString link = url.path(), kind = link.section(':', 0, 0), name = link.section(':', 1);
-      const auto & from = kind == "service" ? graph_.services : graph_.topics;
-      if (const auto it = from.find(name); it != from.end()) (new SendDialog(ros_, kind == "service", name, it->second.type, this))->show();
-    }
     else open(url.toString());
   });
   text_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -170,6 +176,7 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   connect(rateTimer, &QTimer::timeout, this, &Explorer::showRate);
   rateTimer->start(500);
   refresh();
+  search_->setFocus();
 }
 
 void Explorer::open(const QString & link)
@@ -285,6 +292,9 @@ void Explorer::fillList()
 void Explorer::showPage()
 {
   backButton_->setEnabled(!back_.isEmpty());
+  const bool service = graph_.services.count(link_.section(':', 1)) && link_.startsWith("service:");
+  send_->setVisible(service || (graph_.topics.count(link_.section(':', 1)) && link_.startsWith("topic:")));
+  send_->setText(service ? tr("Call…") : tr("Publish…"));
   const QString html = link_.isEmpty() ? dim(tr("Select a topic, node, service, action or package. Every blue name leads further.")) : page(link_);
   if (shown_ == link_ + html) return;
   const int scroll = shown_.startsWith(link_ + "<") ? text_->verticalScrollBar()->value() : 0;
@@ -316,7 +326,6 @@ QString Explorer::page(const QString & link) const
     html += "<p>" + dim(kind == "topic" ? tr("Message ") : tr("Type ")) + a("type", t.type) + "</p>";
     html += section(kind == "topic" ? tr("Published by") : tr("Served by"), ends(t.out));
     if (kind != "service") html += section(kind == "topic" ? tr("Subscribed by") : tr("Followed by"), ends(t.in));
-    if (kind != "action") html += "<p><a href='send:" + esc(link) + "'>" + (kind == "topic" ? tr("Publish a message…") : tr("Call this service…")) + "</a></p>";
     // The fields right here: what is in it is the usual next question.
     return html + interfacePage(t.type, kind == "topic").replace("<h2>", "<hr><h2>");
   }
@@ -356,7 +365,7 @@ QString Explorer::transformPage(const QString & frame) const
 {
   const auto all = ros_.transforms();
   if (all.empty()) return "<h2>TF</h2>" + dim(tr("No transforms received on /tf and /tf_static yet."));
-  auto red = [](const QString & s) { return "<span style='color:#ff8a80'>" + esc(s) + "</span>"; };
+  auto red = [](const QString & s) { return "<span style='color:#ff8f8f'>" + esc(s) + "</span>"; };
   std::map<QString, QStringList> children;
   for (const auto & [child, t] : all) children[t.parent] << child;
   QStringList roots;
@@ -370,7 +379,7 @@ QString Explorer::transformPage(const QString & frame) const
       row({dim(tr("Roll, pitch, yaw")), three(t.rpy, 2) + "°"}) + "</table>";
   }
   if (roots.size() > 1)
-    html += "<p>" + red(tr("⚠ Not connected: %1 separate trees (%2). A lookup between them fails.").arg(roots.size()).arg(roots.join(", "))) + "</p>";
+    html += "<p>" + red(tr("Not connected: %1 separate trees (%2). A lookup between them fails.").arg(roots.size()).arg(roots.join(", "))) + "</p>";
   QStringList rows;
   QSet<QString> seen;  // two publishers can make a circle
   std::function<void(const QString &, int)> add = [&](const QString & name, int depth) {
@@ -379,7 +388,7 @@ QString Explorer::transformPage(const QString & frame) const
     QString state;
     if (const auto it = all.find(name); it != all.end()) {
       const auto & t = it->second;
-      state = t.fixed ? dim(tr("static")) : t.age > 2 ? red(tr("⚠ no update for %1 s").arg(t.age, 0, 'f', 0)) : dim(tr("%1 Hz").arg(t.hz, 0, 'f', 1));
+      state = t.fixed ? dim(tr("static")) : t.age > 2 ? red(tr("no update for %1 s").arg(t.age, 0, 'f', 0)) : dim(tr("%1 Hz").arg(t.hz, 0, 'f', 1));
     }
     const QString link = a("tf", name);
     rows << row({QString("&nbsp;").repeated(depth * 5) + (name == frame ? "<b>" + link + "</b>" : link), state});

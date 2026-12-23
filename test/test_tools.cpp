@@ -49,6 +49,8 @@ class TestTools : public QObject {
 private slots:
   void initTestCase()
   {
+    qApp->setStyle("Fusion");
+    if (QFile qss(":/style.qss"); qss.open(QIODevice::ReadOnly)) qApp->setStyleSheet(qss.readAll());
     ros_ = std::make_unique<RosClient>();
     node_ = std::make_shared<rclcpp::Node>("robot");
     node_->declare_parameter("speed", 1.0);
@@ -232,7 +234,7 @@ private slots:
     auto * state = d.findChild<QLabel *>("navState");
     auto * restart = d.findChild<QPushButton *>("navRestart");
     auto shown = [&](int c) { return list->topLevelItemCount() == 1 ? list->topLevelItem(0)->text(c) : QString(); };
-    QTRY_COMPARE_WITH_TIMEOUT(shown(1), "○ unconfigured", 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(shown(1), "unconfigured", 15000);
     QCOMPARE(shown(2), "19:00:01  map_server: no image");
     QVERIFY(d.findChild<QLabel *>("navTransform")->text().contains("2D Pose Estimate"));
     answerYes();
@@ -245,10 +247,10 @@ private slots:
     answerYes();
     restart->click();
     QTRY_VERIFY2_WITH_TIMEOUT(state->text() == "Done", qPrintable(state->text()), 20000);
-    QTRY_COMPARE(shown(1), "✓ active");
+    QTRY_COMPARE(shown(1), "active");
     answerYes();
     d.findChild<QPushButton *>("navStop")->click();
-    QTRY_COMPARE_WITH_TIMEOUT(shown(1), "○ unconfigured", 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(shown(1), "unconfigured", 20000);
     for (auto * p : {&life, &map}) {
       p->terminate();
       QVERIFY(p->waitForFinished(8000));

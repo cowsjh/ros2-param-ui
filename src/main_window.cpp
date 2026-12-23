@@ -51,6 +51,8 @@ void restyle(QWidget * w)
 {
   w->style()->unpolish(w);
   w->style()->polish(w);
+  QEvent changed(QEvent::StyleChange);  // a label takes over its padding only on this
+  QApplication::sendEvent(w, &changed);
 }
 }  // namespace
 
@@ -106,6 +108,10 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
   auto * machine = new QTimer(this);
   connect(machine, &QTimer::timeout, this, &MainWindow::lookAtMachine);
   machine->start(kMachineMs);
+  retry_ = new QTimer(this);
+  retry_->setSingleShot(true);
+  retry_->setInterval(3000);
+  connect(retry_, &QTimer::timeout, this, [this] { loadYaml(), rescan(); });
   connect(ui_->errorStatus, &QPushButton::clicked, this, &MainWindow::showErrors);
   ui_->nodeTree->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(ui_->nodeTree, &QTreeWidget::customContextMenuRequested, this, &MainWindow::showListMenu);
@@ -236,6 +242,7 @@ void MainWindow::showRepo(const QString & text)
 
 void MainWindow::loadYaml()
 {
+  retry_->stop();
   if (!repo().isEmpty()) store_.load(repo(), [this](const YamlRepo & r) { takeYaml(r); });
 }
 
@@ -243,6 +250,7 @@ void MainWindow::takeYaml(const YamlRepo & loaded)
 {
   if (!loaded.error.isEmpty()) {
     ui_->buildStatus->setText(loaded.error);
+    if (loaded.unreachable) retry_->start();
     return;
   }
   yamlNodes_ = loaded.nodes;
@@ -377,7 +385,7 @@ void MainWindow::showStatus(const RobotStatus & s)
 {
   status_ = s;
   const auto nodes = std::count_if(live_.begin(), live_.end(), [](const auto & m) { return m.second.present; });
-  ui_->linkStatus->setText(nodes ? "● " + count(nodes, "node") : tr("○ No nodes"));
+  ui_->linkStatus->setText(nodes ? count(nodes, "node") : tr("No nodes"));
   ui_->batteryStatus->setText(s.battery ? QString("%1 V").arg(*s.battery, 0, 'f', 1) : QString());
   ui_->speedStatus->setText(s.speed ? QString("%1 m/s").arg(*s.speed, 0, 'f', 2) : QString());
   ui_->scanStatus->setText(s.scan ? QString("%1 %2 Hz").arg(s.scanTopic).arg(*s.scan, 0, 'f', 2) : QString());
@@ -903,12 +911,11 @@ void MainWindow::lookAtMachine()
     const double busy = cpu_.second > 0 && cpu.second > cpu_.second ? 100 * (cpu.first - cpu_.first) / (cpu.second - cpu_.second) : -1;
     cpu_ = cpu;
     QStringList text{tr("Disk %1%").arg(disk)};
-    if (busy >= 0) text << tr("CPU %1%").arg(busy, 0, 'f', 0);
     if (degrees > 0) text << tr("%1 °C").arg(degrees);
     const bool alert = disk >= 90 || degrees >= 80 || memory >= 90;
     if (label->property("alert").toBool() != alert) label->setProperty("alert", alert), restyle(label);  // before the text: it changes the size
-    label->setText((alert ? "⚠ " : "") + text.join("  "));
-    label->setToolTip(tr("%1\nDisk: %2 GB free\nMemory: %3% used").arg(host).arg(free, 0, 'f', 1).arg(memory, 0, 'f', 0));
+    label->setText(text.join("  "));
+    label->setToolTip(tr("%1\nDisk: %2 GB free\nMemory: %3% used").arg(host).arg(free, 0, 'f', 1).arg(memory, 0, 'f', 0) + (busy >= 0 ? tr("\nCPU: %1%").arg(busy, 0, 'f', 0) : QString()));
   });
   // One line each: disk % and free KB, m°C, memory %, busy and all CPU ticks.
   startScript(*machine_, repo(), "df -Pk / | awk 'NR == 2 { print $5 + 0, $4 }'\n"

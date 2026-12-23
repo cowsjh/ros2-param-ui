@@ -82,17 +82,10 @@
         </widget>
        </item>
        <item>
-        <widget class="QLabel" name="repoLabel">
-         <property name="text">
-          <string>Repo</string>
-         </property>
-        </widget>
-       </item>
-       <item>
         <widget class="QComboBox" name="repoBox">
          <property name="minimumSize">
           <size>
-           <width>225</width>
+           <width>170</width>
            <height>0</height>
           </size>
          </property>

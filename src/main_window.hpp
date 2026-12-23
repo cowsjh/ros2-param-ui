@@ -108,6 +108,7 @@ private:
   Explorer * explorer_ = nullptr;
   NavDialog * nav_ = nullptr;
   QProcess * machine_ = nullptr;
+  QTimer * retry_;  // reads the repo again after ssh got no connection
   std::pair<double, double> cpu_;  // busy, all, of the last look
   QPointer<QPlainTextEdit> errorText_;  // while its window is open
   std::vector<ParamRow *> rows_;

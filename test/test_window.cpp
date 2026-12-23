@@ -599,6 +599,30 @@ private slots:
     QTRY_VERIFY(row("rate"));
     QCOMPARE(row("FollowPath.gain")->param().yaml.toDouble(), 0.75);
   }
+
+  void readsTheRepoOnceSshAnswers()
+  {
+    // Stands in for ssh: no connection while the file "off" is there, otherwise runs the command here.
+    const QString bin = dir_.path() + "/bin", off = dir_.path() + "/off";
+    QVERIFY(QDir().mkpath(bin));
+    QFile ssh(bin + "/ssh"), flag(off);
+    QVERIFY(ssh.open(QIODevice::WriteOnly) && flag.open(QIODevice::WriteOnly));
+    ssh.write(("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\n[ -e " + off + " ] && { echo 'ssh: no name' >&2; exit 255; }\nexec sh -c \"$3\"\n").toUtf8());
+    ssh.close();
+    QVERIFY(ssh.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QByteArray path = qgetenv("PATH");
+    qputenv("PATH", bin.toLocal8Bit() + ":" + path);
+
+    // Started while the robot cannot be found yet, with the repo used last time.
+    QSettings("param_ui", "param_ui").setValue("recentRepos", QStringList{"pi.local:" + dir_.path() + "/repo"});
+    MainWindow robot("pi.local", {});
+    QTRY_COMPARE(robot.findChild<QLabel *>("buildStatus")->text(), "ssh: no name");
+    robot.findChild<QPushButton *>("yamlButton")->click();
+    QVERIFY(robot.findChildren<ParamRow *>().isEmpty());
+    QVERIFY(flag.remove());
+    QTRY_VERIFY_WITH_TIMEOUT(!robot.findChildren<ParamRow *>().isEmpty(), 8000);
+    qputenv("PATH", path);
+  }
 };
 
 QTEST_MAIN(TestWindow)

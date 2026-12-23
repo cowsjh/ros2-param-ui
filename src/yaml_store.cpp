@@ -382,10 +382,11 @@ while IFS= read -r file; do
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "${file#./}" "$now" "$committed" "${dir#./}"
 done
 )sh";
-  run(this, repo, script, {}, [this, generation, done](int code, const QByteArray & out, const QString & error) {
+  run(this, repo, script, {}, [this, generation, done, repo](int code, const QByteArray & out, const QString & error) {
     if (generation != generation_) return;
     YamlRepo result;
     if (code != 0) result.error = error;
+    result.unreachable = code == 255 && RemotePath::parse(repo);  // ssh's own exit code
     for (const auto & line : out.split('\n')) {
       const auto f = line.split('\t');
       if (f.size() != 5) continue;

@@ -12,9 +12,15 @@ protected:
   void paintEvent(QPaintEvent *) override
   {
     const QString shown = fontMetrics().elidedText(text(), Qt::ElideMiddle, contentsRect().width());
-    setToolTip(shown == text() ? QString() : text());
+    if (toolTip() == set_) {  // else it has one of its own
+      set_ = shown == text() ? QString() : text();
+      setToolTip(set_);
+    }
     QPainter p(this);
     p.setPen(palette().color(foregroundRole()));
     p.drawText(contentsRect(), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, shown);
   }
+
+private:
+  QString set_;
 };

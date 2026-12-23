@@ -54,6 +54,7 @@ private:
   QLineEdit * search_;
   QListWidget * list_;
   QPushButton * backButton_;
+  QPushButton * send_;
   QLabel * rate_;
   QString measuring_;  // topic
   QElapsedTimer since_;

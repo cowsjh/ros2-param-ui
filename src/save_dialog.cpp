@@ -14,7 +14,7 @@ SaveDialog::SaveDialog(const QString & repo, const std::vector<Item> & items, QW
   list_->setSelectionMode(QAbstractItemView::NoSelection);
   list_->setFocusPolicy(Qt::StrongFocus);
   for (const auto & i : items_) {
-    auto * row = new QListWidgetItem(QString("%1  %2:  %3  >  %4").arg(i.edit.node, i.edit.param, toText(i.old), toText(i.edit.value)), list_);
+    auto * row = new QListWidgetItem(QString("%1  %2:  %3  →  %4").arg(i.edit.node, i.edit.param, toText(i.old), toText(i.edit.value)), list_);
     row->setToolTip(i.edit.file);
     row->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
     row->setCheckState(i.checked ? Qt::Checked : Qt::Unchecked);
