@@ -8,6 +8,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QLineEdit>
 #include <QProcess>
@@ -20,9 +21,13 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <rclcpp/rclcpp.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <rclcpp/serialization.hpp>
 #include <sensor_msgs/msg/battery_state.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
 #include <thread>
 
+#include "../src/echo.hpp"
 #include "../src/interfaces.hpp"
 #include "../src/main_window.hpp"
 
@@ -350,6 +355,91 @@ private slots:
     QTest::qWait(100);
     QCOMPARE(treeBar->value(), treeAt);
     tree->setMaximumHeight(QWIDGETSIZE_MAX);
+  }
+
+  void fileListLeavesOutNodesWithoutYaml()
+  {
+    auto bare = std::make_shared<rclcpp::Node>("bare");
+    executor_->add_node(bare);
+    auto * tree = child<QTreeWidget>("nodeTree");
+    auto listed = [&](const QString & name) { return !tree->findItems(name, Qt::MatchStartsWith | Qt::MatchRecursive).isEmpty(); };
+    QTRY_VERIFY(listed("bare"));
+    child<QPushButton>("byFileButton")->click();
+    QVERIFY(!listed("bare") && !listed("No YAML"));
+    QVERIFY(listed("controller"));
+    child<QPushButton>("byNodeButton")->click();
+    QVERIFY(listed("bare"));
+    executor_->remove_node(bare);
+    bare.reset();
+    QTRY_VERIFY(!listed("bare"));
+  }
+
+  void readsEveryKindOfField()
+  {
+    // A latched message from before, with arrays of messages, texts and numbers.
+    rcl_interfaces::msg::ParameterEvent e;
+    e.stamp.sec = -3;
+    e.changed_parameters.resize(2);
+    e.changed_parameters[0].name = "one";
+    e.changed_parameters[1].name = "two";
+    e.changed_parameters[1].value.bool_array_value = {true, false};
+    e.changed_parameters[1].value.byte_array_value = {7, 255};
+    e.changed_parameters[1].value.double_value = 0.1;
+    rclcpp::SerializedMessage message;
+    rclcpp::Serialization<rcl_interfaces::msg::ParameterEvent>().serialize_message(&e, &message);
+    auto v = readMessage(message, "rcl_interfaces/msg/ParameterEvent");
+    QCOMPARE(v["stamp.sec"].text(8), "-3");
+    QCOMPARE(v["changed_parameters.name"].text(8), "[\"one\", \"two\"]");
+    QCOMPARE(v["changed_parameters.value.double_value"].text(8), "[0, 0.1]");
+    QCOMPARE(v["changed_parameters.value.bool_array_value"].text(8), "[true, false]");
+    QCOMPARE(v["changed_parameters.value.byte_array_value"].text(8), "[7, 255]");
+    QCOMPARE(v["new_parameters"].text(8), "0 items");
+
+    auto pub = node_->create_publisher<nav_msgs::msg::OccupancyGrid>("/latched_map", rclcpp::QoS(1).transient_local());
+    nav_msgs::msg::OccupancyGrid map;
+    map.info.width = 4321;
+    map.data = {-1, 100};
+    pub->publish(map);
+    child<QPushButton>("exploreButton")->click();
+    auto * text = child<QTextBrowser>("explorerText");
+    emit text->anchorClicked(QUrl("topic:/latched_map"));
+    QTRY_VERIFY(text->toPlainText().contains("4321") && text->toPlainText().contains("[-1, 100]"));
+    text->window()->close();
+  }
+
+  void showsTheScanRate()
+  {
+    auto pub = node_->create_publisher<sensor_msgs::msg::LaserScan>("/scan", rclcpp::SensorDataQoS());
+    sensor_msgs::msg::LaserScan scan;
+    scan.header.frame_id = "<base>";
+    scan.range_max = 0.1f;
+    scan.ranges = {1.5f, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    auto timer = node_->create_wall_timer(std::chrono::milliseconds(80), [&] { pub->publish(scan); });
+    auto * label = child<QLabel>("scanStatus");
+    auto near = [&] {
+      const auto m = QRegularExpression("^/scan (\\d+\\.\\d\\d) Hz$").match(label->text());
+      return m.hasMatch() && std::abs(m.captured(1).toDouble() - 12.5) < 0.4;
+    };
+    QTRY_VERIFY2_WITH_TIMEOUT(near(), qPrintable(label->text()), 10000);
+    child<QPushButton>("exploreButton")->click();
+    auto * text = child<QTextBrowser>("explorerText");
+    auto * rate = child<QLabel>("explorerRate");
+    emit text->anchorClicked(QUrl("topic:/scan"));
+    auto measured = [&] { return rate->text().endsWith(" Hz") && std::abs(rate->text().chopped(3).toDouble() - 12.5) < 0.4; };
+    QTRY_VERIFY2_WITH_TIMEOUT(measured(), qPrintable(rate->text()), 8000);
+    QTRY_COMPARE(node_->count_subscribers("/scan"), 2u);  // the top bar and the rate; the one for the values is done
+    // Its values came with the page; a click brings those of one field, with the whole array.
+    auto page = [&] { return text->toPlainText(); };
+    QVERIFY(page().contains("Received") && page().contains("\"<base>\"") && page().contains("\n0.1\n"));
+    QVERIFY(page().contains("[1.5, 2, 3, 4, 5, 6, 7, 8, …] 10 values"));
+    if (const QString to = qEnvironmentVariable("PARAM_UI_SHOTS"); !to.isEmpty()) text->window()->grab().save(to + "/echo.png");
+    emit text->anchorClicked(QUrl("once:ranges"));
+    QTRY_VERIFY(page().contains("[1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10]") && page().contains("ranges received"));
+    timer->cancel();
+    QTRY_COMPARE(label->text(), "/scan 0.00 Hz");
+    QTRY_COMPARE(rate->text(), "0.00 Hz");
+    text->window()->close();
+    QTRY_COMPARE(node_->count_subscribers("/scan"), 1u);  // the one of the top bar
   }
 
   void listsByFile()

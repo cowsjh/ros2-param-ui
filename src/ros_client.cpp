@@ -145,6 +145,31 @@ QMap<QString, QString> localPackages()
 }
 }  // namespace
 
+// Messages per second over the last few seconds, from the times they came in.
+class Rate {
+public:
+  void add()
+  {
+    const auto now = Clock::now();
+    std::lock_guard lock(mutex_);
+    while (times_.size() > 2 && now - times_.front() > std::chrono::seconds(5)) times_.pop_front();
+    times_.push_back(now);
+  }
+  double hz()
+  {
+    std::lock_guard lock(mutex_);
+    if (times_.size() < 2) return 0;
+    const std::chrono::duration<double> span = times_.back() - times_.front(), quiet = Clock::now() - times_.back();
+    const double period = span.count() / double(times_.size() - 1);
+    return quiet.count() > std::max(2.0, 2 * period) ? 0 : 1 / period;
+  }
+
+private:
+  using Clock = std::chrono::steady_clock;
+  std::mutex mutex_;
+  std::deque<Clock::time_point> times_;
+};
+
 struct RosClient::Impl {
   RosClient * q;
   rclcpp::Node::SharedPtr node;
@@ -157,7 +182,10 @@ struct RosClient::Impl {
   std::vector<LiveNode> nodes;
   QMap<QString, QString> packages;
   RobotStatus status;
-  std::atomic<int> scans{0};
+  Rate scans;
+  std::shared_ptr<Rate> measured;
+  rclcpp::SubscriptionBase::SharedPtr measuring, onceFrom;
+  int onceCall = 0;
   int tick = 0;
 
   template<typename F>
@@ -215,6 +243,61 @@ struct RosClient::Impl {
   void look();
   void lookNodes(const std::map<std::string, std::vector<std::string>> & services);
 };
+
+bool RosClient::measure(const QString & topic, const QString & type)
+{
+  d_->measuring.reset();
+  d_->measured.reset();
+  if (topic.isEmpty()) return true;
+  auto rate = std::make_shared<Rate>();
+  try {
+    // Best effort gets along with every publisher and never makes a reliable one wait for this program.
+    d_->measuring = d_->node->create_generic_subscription(topic.toStdString(), type.toStdString(), rclcpp::QoS(200).best_effort(),
+      [rate](std::shared_ptr<const rclcpp::SerializedMessage>) { rate->add(); });
+  } catch (const std::exception &) {
+    return false;
+  }
+  d_->measured = rate;
+  return true;
+}
+
+void RosClient::once(const QString & topic, const QString & type, std::function<void(const FieldValues &, const QString &)> done)
+{
+  const int call = ++d_->onceCall;
+  d_->onceFrom.reset();
+  if (topic.isEmpty()) return;
+  auto finish = [this, call, done](const FieldValues & values, const QString & error) {
+    if (call != d_->onceCall) return;  // a second message, or no longer asked for
+    ++d_->onceCall;
+    d_->onceFrom.reset();
+    done(values, error);
+  };
+  // As strict as all of the publishers allow, else a latched message (a map) would not come.
+  const auto publishers = d_->node->get_publishers_info_by_topic(topic.toStdString());
+  auto all = [&](auto is) { return !publishers.empty() && std::all_of(publishers.begin(), publishers.end(), is); };
+  rclcpp::QoS qos(1);
+  if (!all([](const auto & p) { return p.qos_profile().reliability() == rclcpp::ReliabilityPolicy::Reliable; })) qos.best_effort();
+  if (all([](const auto & p) { return p.qos_profile().durability() == rclcpp::DurabilityPolicy::TransientLocal; })) qos.transient_local();
+  try {
+    auto got = std::make_shared<std::atomic<bool>>(false);
+    d_->onceFrom = d_->node->create_generic_subscription(topic.toStdString(), type.toStdString(), qos,
+      [this, finish, got, type = type.toStdString()](std::shared_ptr<const rclcpp::SerializedMessage> message) {
+        if (got->exchange(true)) return;
+        FieldValues values;
+        QString error;
+        try {
+          values = readMessage(*message, type);
+        } catch (const std::exception & e) {
+          error = QString::fromUtf8(e.what());
+        }
+        d_->gui([finish, values, error] { finish(values, error); });
+      });
+  } catch (const std::exception & e) {
+    finish({}, QString::fromUtf8(e.what()));
+  }
+}
+
+double RosClient::measuredHz() const { return d_->measured ? d_->measured->hz() : 0; }
 
 RosGraph RosClient::graph() const
 {
@@ -329,12 +412,10 @@ void RosClient::Impl::look()
     gui([this, v = std::hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)] { status.speed = v; });
   });
   follow<sensor_msgs::msg::LaserScan>(topics, "sensor_msgs/msg/LaserScan", "/scan", [this](const auto &, const auto & topic) {
-    if (scans++ == 0) gui([this, topic] { status.scanTopic = QString::fromStdString(topic); });
+    scans.add();
+    gui([this, topic] { status.scanTopic = QString::fromStdString(topic); });
   });
-  if (!status.scanTopic.isEmpty()) {
-    const double hz = scans.exchange(0) * 1000.0 / kStatusMs;
-    status.scan = hz == 0 ? 0 : 0.6 * status.scan.value_or(hz) + 0.4 * hz;
-  }
+  if (!status.scanTopic.isEmpty()) status.scan = scans.hz();
 
   const std::string nav = "/bt_navigator/get_state";
   if (!services.count(nav)) status.nav.clear();

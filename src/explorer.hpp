@@ -1,4 +1,6 @@
 #pragma once
+#include <QElapsedTimer>
+#include <QSet>
 #include <QWidget>
 #include <functional>
 #include <map>
@@ -6,6 +8,7 @@
 #include "ros_client.hpp"
 
 class QButtonGroup;
+class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
@@ -17,17 +20,24 @@ class Explorer : public QWidget {
   Q_OBJECT
 public:
   using Packages = std::map<QString, QString>;  // node -> package that has its YAML
-  Explorer(std::function<RosGraph()> graph, std::function<Packages()> packages, QWidget * parent = nullptr);
+  Explorer(RosClient & ros, std::function<Packages()> packages, QWidget * parent = nullptr);
   void open(const QString & link);
+
+protected:
+  void showEvent(QShowEvent *) override { refresh(); }
+  void hideEvent(QHideEvent *) override { measure(); }
 
 private:
   void refresh();
   void fillList();
   void showPage();
+  void measure(bool evenIfLarge = false);
+  void showRate();
+  void receive(const QString & path = {});  // one message; path: only this field of it
   QString page(const QString & link) const;
-  QString interfacePage(const QString & type) const;
+  QString interfacePage(const QString & type, bool live = false) const;  // live: with the values received
 
-  std::function<RosGraph()> readGraph_;
+  RosClient & ros_;
   std::function<Packages()> readPackages_;
   RosGraph graph_;
   Packages packages_;
@@ -37,5 +47,11 @@ private:
   QLineEdit * search_;
   QListWidget * list_;
   QPushButton * backButton_;
+  QLabel * rate_;
+  QString measuring_;  // topic
+  QElapsedTimer since_;
+  FieldValues values_;
+  QSet<QString> full_;  // fields whose arrays are shown whole
+  QString received_;
   QTextBrowser * text_;
 };

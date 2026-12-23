@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include "echo.hpp"
 #include "param.hpp"
 
 struct LiveNode {
@@ -39,6 +40,10 @@ public:
   ~RosClient() override;
 
   RosGraph graph() const;
+  bool measure(const QString & topic, const QString & type);  // the one topic measuredHz() is about; empty: none
+  double measuredHz() const;
+  // The next message, or the last one of a latched topic. A newer call, or one with an empty topic, drops the older.
+  void once(const QString & topic, const QString & type, std::function<void(const FieldValues &, const QString & error)> done);
   void clearErrors();
   static bool thisMachineOnly();  // the ROS settings keep it from finding nodes elsewhere
   void load(const QString & node, std::function<void(const std::vector<Param> &, const QString & error)> done);

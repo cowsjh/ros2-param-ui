@@ -2,6 +2,7 @@
 
 #include <QButtonGroup>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
@@ -9,6 +10,7 @@
 #include <QSet>
 #include <QSplitter>
 #include <QTextBrowser>
+#include <QTime>
 #include <QTimer>
 
 #include "interfaces.hpp"
@@ -18,6 +20,7 @@ namespace {
 const QStringList kKinds{"topic", "node", "service", "action", "package"};
 constexpr int kRefreshMs = 2000;
 constexpr int kMaxDepth = 6;
+constexpr int kShortArray = 8;
 constexpr int kLinkRole = Qt::UserRole;
 
 QString esc(const QString & s) { return s.toHtmlEscaped(); }
@@ -26,6 +29,10 @@ QString a(const QString & kind, const QString & name, const QString & text = {})
   return "<a href='" + kind + ":" + esc(name) + "'>" + esc(text.isEmpty() ? name : text) + "</a>";
 }
 QString dim(const QString & s) { return "<span style='color:#8d98a5'>" + esc(s) + "</span>"; }
+QString onceLink(const QString & path, const QString & text)
+{
+  return "<a style='color:#e6ebf0' title='" + QObject::tr("Click: receive one message") + "' href='once:" + esc(path) + "'>" + esc(text) + "</a>";
+}
 QString row(const QStringList & cells)
 {
   QString r = "<tr>";
@@ -39,22 +46,33 @@ QString section(const QString & title, const QStringList & rows)
 }
 
 // Without the constants: they have their own list, on the page of their type.
-void fieldRows(const std::vector<Field> & fields, int depth, QStringList & rows)
+struct Received {
+  const FieldValues & values;
+  const QSet<QString> & full;
+};
+
+void fieldRows(const std::vector<Field> & fields, int depth, QStringList & rows, const Received * live, const QString & prefix = {})
 {
   for (const auto & f : fields) {
     const QString indent = QString("&nbsp;").repeated(depth * 5);
     if (f.constant) continue;
-    rows << row({indent + esc(f.name), f.of.isEmpty() ? dim(f.type) : a("type", f.of, f.type),
-      f.value.isEmpty() ? QString() : esc(QObject::tr("default ") + f.value), dim(f.comment)});
+    const QString path = prefix + f.name;
+    QString name = esc(f.name), value = f.value.isEmpty() ? QString() : dim(QObject::tr("default ") + f.value);
+    if (live) {
+      name = onceLink(path, f.name);
+      if (const auto it = live->values.find(path); it != live->values.end())
+        value = "<span style='color:#b5f53d'>" + esc(it->second.text(live->full.contains(path) ? FieldValue::kKept : kShortArray)) + "</span>";
+    }
+    rows << row({indent + name, f.of.isEmpty() ? dim(f.type) : a("type", f.of, f.type), value, dim(f.comment)});
     if (f.of.isEmpty() || depth >= kMaxDepth) continue;
     const auto inner = loadInterface(f.of);
-    if (!inner.parts.empty()) fieldRows(inner.parts[0], depth + 1, rows);
+    if (!inner.parts.empty()) fieldRows(inner.parts[0], depth + 1, rows, live, path + ".");
   }
 }
 }  // namespace
 
-Explorer::Explorer(std::function<RosGraph()> graph, std::function<Packages()> packages, QWidget * parent)
-: QWidget(parent, Qt::Window), readGraph_(std::move(graph)), readPackages_(std::move(packages))
+Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget * parent)
+: QWidget(parent, Qt::Window), ros_(ros), readPackages_(std::move(packages))
 {
   setObjectName("explorer");
   setWindowTitle(tr("ROS 2 Explorer"));
@@ -94,7 +112,14 @@ Explorer::Explorer(std::function<RosGraph()> graph, std::function<Packages()> pa
   text_->setObjectName("explorerText");
   text_->setOpenLinks(false);
   text_->document()->setDefaultStyleSheet("a { color: #6db3f7; text-decoration: none; } h2 { font-size: 20px; } h3 { font-size: 14px; }");
-  mainLayout->addWidget(backButton_, 0, Qt::AlignLeft);
+  rate_ = new QLabel;
+  rate_->setObjectName("explorerRate");
+  auto * bar = new QHBoxLayout;
+  bar->addWidget(backButton_);
+  bar->addSpacing(8);
+  bar->addWidget(rate_, 1);
+  mainLayout->addLayout(bar);
+  connect(rate_, &QLabel::linkActivated, this, [this] { measure(true); });
   mainLayout->addWidget(text_);
 
   auto * splitter = new QSplitter;
@@ -112,7 +137,10 @@ Explorer::Explorer(std::function<RosGraph()> graph, std::function<Packages()> pa
   connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem * item) {
     if (item) open(item->data(kLinkRole).toString());
   });
-  connect(text_, &QTextBrowser::anchorClicked, this, [this](const QUrl & url) { open(url.toString()); });
+  connect(text_, &QTextBrowser::anchorClicked, this, [this](const QUrl & url) {
+    if (url.scheme() == "once") receive(url.path());
+    else open(url.toString());
+  });
   connect(backButton_, &QPushButton::clicked, this, [this] {
     if (back_.isEmpty()) return;
     const QString to = back_.takeLast();
@@ -122,6 +150,9 @@ Explorer::Explorer(std::function<RosGraph()> graph, std::function<Packages()> pa
   auto * timer = new QTimer(this);
   connect(timer, &QTimer::timeout, this, [this] { if (isVisible()) refresh(); });
   timer->start(kRefreshMs);
+  auto * rateTimer = new QTimer(this);
+  connect(rateTimer, &QTimer::timeout, this, &Explorer::showRate);
+  rateTimer->start(500);
   refresh();
 }
 
@@ -131,16 +162,72 @@ void Explorer::open(const QString & link)
   if (!link_.isEmpty()) back_ << link_;
   link_ = link;
   if (const int kind = int(kKinds.indexOf(link.section(':', 0, 0))); kind >= 0) kinds_->button(kind)->setChecked(true);
+  values_.clear();
+  full_.clear();
+  received_.clear();
   fillList();
   showPage();
+  measure();
+}
+
+// Only the topic on the page is subscribed to, and only while the window is open.
+void Explorer::measure(bool evenIfLarge)
+{
+  const QString topic = isVisible() && link_.startsWith("topic:") ? link_.section(':', 1) : QString();
+  if (topic == measuring_ && !evenIfLarge) return;
+  measuring_ = topic;
+  since_.invalidate();
+  rate_->clear();
+  ros_.measure({}, {});
+  if (!evenIfLarge) ros_.once({}, {}, {});
+  const auto it = graph_.topics.find(topic);
+  if (it == graph_.topics.end()) {
+    measuring_.clear();  // the next refresh may have it
+    return;
+  }
+  static const QStringList large{"sensor_msgs/msg/Image", "sensor_msgs/msg/PointCloud2"};
+  if (!large.contains(it->second.type)) receive();
+  if (large.contains(it->second.type) && !evenIfLarge) {
+    rate_->setText("<a style='color:#6db3f7' href='#'>" + tr("Measure Hz") + "</a> " + dim(tr("(loads the network: large messages)")));
+  } else if (ros_.measure(topic, it->second.type)) {
+    since_.start();
+    showRate();
+  } else {
+    rate_->setText(tr("Hz unknown: %1 is not installed on this PC").arg(it->second.type.section('/', 0, 0)));
+  }
+}
+
+void Explorer::receive(const QString & path)
+{
+  const auto it = graph_.topics.find(link_.section(':', 1));
+  if (!link_.startsWith("topic:") || it == graph_.topics.end()) return;
+  received_ = tr("Waiting for a message…");
+  showPage();
+  ros_.once(it->first, it->second.type, [this, path](const FieldValues & values, const QString & error) {
+    const QString now = QTime::currentTime().toString("HH:mm:ss");
+    received_ = !error.isEmpty() ? tr("Cannot be read: %1").arg(error) : path.isEmpty() ? tr("Received %1").arg(now) : tr("%1 received %2").arg(path, now);
+    if (path.isEmpty()) full_.clear();
+    else full_ << path;
+    for (const auto & [at, value] : values)
+      if (path.isEmpty() || at == path || at.startsWith(path + ".")) values_[at] = value;
+    showPage();
+  });
+}
+
+void Explorer::showRate()
+{
+  if (!since_.isValid()) return;
+  const double hz = ros_.measuredHz();
+  rate_->setText(hz == 0 && since_.elapsed() < 2500 ? tr("Measuring…") : tr("%1 Hz").arg(hz, 0, 'f', 2));
 }
 
 void Explorer::refresh()
 {
-  graph_ = readGraph_();
+  graph_ = ros_.graph();
   packages_ = readPackages_();
   fillList();
   showPage();
+  measure();
 }
 
 void Explorer::fillList()
@@ -203,11 +290,13 @@ QString Explorer::page(const QString & link) const
     const auto it = from.find(name);
     if (it == from.end()) return gone();
     const auto & t = it->second;
-    QString html = title + "<p>" + dim(kind == "topic" ? tr("Message ") : tr("Type ")) + a("type", t.type) + "</p>";
+    QString html = kind != "topic" ? title : "<h2>" + onceLink({}, name) + "</h2><p>" +
+      dim(received_.isEmpty() ? tr("Click the name to receive one message, or a field for that field") : received_) + "</p>";
+    html += "<p>" + dim(kind == "topic" ? tr("Message ") : tr("Type ")) + a("type", t.type) + "</p>";
     html += section(kind == "topic" ? tr("Published by") : tr("Served by"), ends(t.out));
     if (kind != "service") html += section(kind == "topic" ? tr("Subscribed by") : tr("Followed by"), ends(t.in));
     // The fields right here: what is in it is the usual next question.
-    return html + interfacePage(t.type).replace("<h2>", "<hr><h2>");
+    return html + interfacePage(t.type, kind == "topic").replace("<h2>", "<hr><h2>");
   }
   if (kind == "node") {
     const auto it = graph_.nodes.find(name);
@@ -241,8 +330,9 @@ QString Explorer::page(const QString & link) const
   return gone();
 }
 
-QString Explorer::interfacePage(const QString & type) const
+QString Explorer::interfacePage(const QString & type, bool live) const
 {
+  const Received received{values_, full_};
   const auto i = loadInterface(type);
   QString html = "<h2>" + esc(type) + "</h2><p>" + dim(tr("Package ")) + a("package", type.section('/', 0, 0)) + "</p>";
   if (!i.error.isEmpty()) return html + dim(i.error);
@@ -251,7 +341,7 @@ QString Explorer::interfacePage(const QString & type) const
     i.parts.size() == 2 ? QStringList{tr("Request"), tr("Response")} : QStringList{tr("Goal"), tr("Result"), tr("Feedback")};
   for (size_t n = 0; n < i.parts.size() && n < size_t(parts.size()); ++n) {
     QStringList rows;
-    fieldRows(i.parts[n], 0, rows);
+    fieldRows(i.parts[n], 0, rows, live ? &received : nullptr);
     html += "<h3>" + esc(parts[n]) + "</h3>" + (rows.isEmpty() ? dim(tr("empty")) : "<table>" + rows.join(QString()) + "</table>");
     QStringList constants;
     for (const auto & f : i.parts[n]) if (f.constant) constants << row({esc(f.name) + " = " + esc(f.value), dim(f.type), dim(f.comment)});

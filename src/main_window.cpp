@@ -371,7 +371,7 @@ void MainWindow::showStatus(const RobotStatus & s)
   ui_->linkStatus->setText(nodes ? "● " + count(nodes, "node") : tr("○ No nodes"));
   ui_->batteryStatus->setText(s.battery ? QString("%1 V").arg(*s.battery, 0, 'f', 1) : QString());
   ui_->speedStatus->setText(s.speed ? QString("%1 m/s").arg(*s.speed, 0, 'f', 2) : QString());
-  ui_->scanStatus->setText(s.scan ? QString("%1 %2 Hz").arg(s.scanTopic).arg(*s.scan, 0, 'f', 0) : QString());
+  ui_->scanStatus->setText(s.scan ? QString("%1 %2 Hz").arg(s.scanTopic).arg(*s.scan, 0, 'f', 2) : QString());
   ui_->navStatus->setText(s.nav.isEmpty() ? QString() : "Nav2 " + s.nav);
   ui_->errorStatus->setText(s.errors.isEmpty() ? QString() : count(s.errors.size(), "error"));
   ui_->errorStatus->setVisible(live() && !s.errors.isEmpty());
@@ -408,7 +408,7 @@ void MainWindow::fillTree()
 
   std::map<std::pair<bool, QString>, std::vector<std::pair<QString, const Model *>>> packages;  // unknown ones last
   for (const auto & [key, m] : models())
-    if (m.present) packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
+    if (m.present && !(byFile && !yamlNodes_.empty() && m.yamlFile().isEmpty())) packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
   QString & selected = live() ? liveKey_ : yamlKey_;
   if (!models().count(selected) && !packages.empty()) selected = packages.begin()->second.front().first;
 
@@ -843,7 +843,7 @@ void MainWindow::showErrors()
 void MainWindow::explore()
 {
   if (!explorer_) {
-    explorer_ = new Explorer([this] { return ros_.graph(); }, [this] {
+    explorer_ = new Explorer(ros_, [this] {
       Explorer::Packages packages;
       for (const auto & [key, m] : live_) if (m.present) packages[m.node] = m.package;
       return packages;

@@ -14,6 +14,7 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 find_package(yaml-cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(ament_index_cpp REQUIRED)
+find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 foreach(package rcl_interfaces lifecycle_msgs nav_msgs sensor_msgs)
   find_package(${package} REQUIRED)
   list(APPEND ros_libraries ${${package}_TARGETS})
@@ -21,10 +22,11 @@ endforeach()
 
 add_library(param_ui_core STATIC
   src/main_window.cpp src/param.cpp src/param_row.cpp src/path_edit.cpp src/ssh.cpp src/builder.cpp src/yaml_store.cpp
-  src/ros_client.cpp src/interfaces.cpp src/explorer.cpp src/build_dialog.cpp src/save_dialog.cpp src/preferences.cpp
+  src/ros_client.cpp src/interfaces.cpp src/echo.cpp src/explorer.cpp src/build_dialog.cpp src/save_dialog.cpp src/preferences.cpp
   ui/main_window.ui ui/build_settings.ui)
 target_include_directories(param_ui_core PRIVATE src)
-target_link_libraries(param_ui_core PUBLIC Qt6::Widgets yaml-cpp::yaml-cpp rclcpp::rclcpp ament_index_cpp::ament_index_cpp ${ros_libraries})
+target_link_libraries(param_ui_core PUBLIC Qt6::Widgets yaml-cpp::yaml-cpp rclcpp::rclcpp ament_index_cpp::ament_index_cpp
+  rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp ${ros_libraries})
 add_executable(param_ui src/main.cpp resources/resources.qrc)
 target_link_libraries(param_ui PRIVATE param_ui_core)
 install(TARGETS param_ui DESTINATION lib/${PROJECT_NAME})
