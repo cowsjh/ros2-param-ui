@@ -164,7 +164,7 @@ void Explorer::fillList()
     if (!name.contains(find, Qt::CaseInsensitive) && !behind.contains(find, Qt::CaseInsensitive)) continue;
     auto * item = new QListWidgetItem(name, list_);
     item->setData(kLinkRole, kind + ":" + name);
-    item->setData(PathDelegate::kPathRole, behind);
+    if (kind == "node") item->setData(PathDelegate::kPathRole, behind);  // its package; an interface is on the page
     item->setToolTip(name + (behind.isEmpty() ? QString() : "\n" + behind));
     if (kind + ":" + name == link_) list_->setCurrentItem(item);
   }
