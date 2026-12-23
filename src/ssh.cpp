@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
 
@@ -43,4 +44,10 @@ QStringList sshArgs(const QString & host, const QString & command)
   const QString socket = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/param_ui-%C";
   return {"-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "ControlMaster=auto", "-o", "ControlPersist=60",
     "-o", "ControlPath=" + socket, "--", host, command};
+}
+
+void startScript(QProcess & process, const QString & repo, const QString & script)
+{
+  if (const auto remote = RemotePath::parse(repo)) process.start("ssh", sshArgs(remote->host, "bash -c " + shellQuote(script)));
+  else process.start("bash", {"-c", script});
 }

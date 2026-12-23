@@ -42,4 +42,7 @@ public:
   // Reads each file again, edits it, checks the result parses to the wanted values and replaces the file in one step.
   // errors: "path: reason" for files left as they were.
   void save(const QString & repo, const std::vector<YamlEdit> & edits, std::function<void(const QStringList & errors)> done);
+
+private:
+  int generation_ = 0;
 };
