@@ -45,4 +45,5 @@ REMOTE
   echo "param-ui: $host ($ip), domain $domain${repo:+, running from $repo}"
 fi
 [ -z "$domain" ] || export ROS_DOMAIN_ID=$domain
+export PARAM_UI_STARTED=1
 exec "$here/build/param_ui" ${robot:+"$host"} ${repo:+"$host:$repo"}
