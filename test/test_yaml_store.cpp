@@ -173,6 +173,8 @@ private slots:
     write(d + "ws/install/my_nav/a.yaml", n("    v: 1\n"));
     write(d + "skip/COLCON_IGNORE", "");
     write(d + "skip/a.yaml", n("    v: 1\n"));
+    write(d + "venv/pyvenv.cfg", "");
+    write(d + "venv/share/a.yaml", n("    v: 1\n"));
     write(d + ".hidden/a.yaml", n("    v: 1\n"));
     write(d + "bad.yaml", "a: [1\nb: }");
     write(outside.path() + "/o.yaml", n("    v: 1\n"));

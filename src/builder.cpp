@@ -53,7 +53,7 @@ QString Builder::scanScript(const QString & dir)
   // A package that was never installed (COLCON_IGNORE, not for this machine) has no share folder and is left out.
   return "cd " + shellPath(dir) + R"( || exit 3
 for s in /opt/ros/*/setup.bash; do [ -f "$s" ] && printf 'setup\t%s\n' "$s" && break; done
-find "$PWD" \( -name build -o -name install -o -name log -o -name .git \) -prune -o -name package.xml -print |
+find "$PWD" \( -name build -o -name install -o -name log -o -name site-packages -o -name .git \) -prune -o -name package.xml -print |
 while IFS= read -r xml; do
   pkg=${xml%/package.xml}
   case $pkg in */src/*) ws=${pkg%/src/*} ;; *) continue ;; esac

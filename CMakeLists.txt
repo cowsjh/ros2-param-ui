@@ -22,6 +22,7 @@ add_library(param_ui_core STATIC
   src/main_window.cpp src/param.cpp src/param_row.cpp src/path_edit.cpp src/ssh.cpp src/builder.cpp src/yaml_store.cpp
   src/ros_client.cpp src/build_dialog.cpp src/save_dialog.cpp src/preferences.cpp
   ui/main_window.ui ui/build_settings.ui)
+target_include_directories(param_ui_core PRIVATE src)
 target_link_libraries(param_ui_core PUBLIC Qt6::Widgets yaml-cpp::yaml-cpp rclcpp::rclcpp ${ros_libraries})
 add_executable(param_ui src/main.cpp resources/resources.qrc)
 target_link_libraries(param_ui PRIVATE param_ui_core)

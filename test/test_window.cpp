@@ -182,6 +182,19 @@ private slots:
     QTRY_COMPARE(child<QLabel>("changesLabel")->text(), "No changes");
   }
 
+  void longPathLeavesTheNodeListAlone()
+  {
+    auto * path = child<QLabel>("nodePath");
+    const QString before = path->text();
+    const int width = child<QWidget>("sidebar")->width();
+    path->setText(QString("a_long_folder_name/").repeated(20));
+    QTest::qWait(100);
+    shot("long_path");
+    QCOMPARE(child<QWidget>("sidebar")->width(), width);
+    QVERIFY(width >= 200);
+    path->setText(before);
+  }
+
   void yamlModeEditsOnlyTheFile()
   {
     child<QPushButton>("yamlButton")->click();

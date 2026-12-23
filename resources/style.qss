@@ -16,7 +16,7 @@ QLabel[role="muted"], QLabel[role="range"] { color: #8d98a5; }
 QLabel[role="range"] { font-size: 11px; }
 QLabel[role="note"] { color: #8d98a5; font-size: 12px; }
 QLabel[role="group"] { font-weight: 700; font-size: 14px; padding: 18px 0 6px 0; }
-QLabel#nodeTitle { font-size: 20px; font-weight: 700; }
+#nodeTitle { font-size: 20px; font-weight: 700; }
 QLabel[role="name"] { font-family: "Ubuntu Mono", "DejaVu Sans Mono"; font-size: 14px; }
 QLabel[role="locked"] { color: #8d98a5; font-family: "Ubuntu Mono", "DejaVu Sans Mono"; font-size: 14px; }
 QLabel[role="yaml"] { color: #8d98a5; font-size: 12px; }

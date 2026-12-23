@@ -361,9 +361,10 @@ void YamlStore::load(const QString & repo, std::function<void(const YamlRepo &)>
 {
   const int generation = ++generation_;
   const QString script = "cd " + folderOf(repo) + R"sh( || exit 3
-prune='-name build -o -name install -o -name log -o -name .?*'
+prune='-name build -o -name install -o -name log -o -name node_modules -o -name site-packages -o -name .?*'
 set -f
-ignored=$(find . \( $prune \) -prune -o -name COLCON_IGNORE -printf '%h/\n')
+# Python environments bring YAML files of their own (Isaac Sim ships whole ROS packages).
+ignored=$(find . \( $prune \) -prune -o \( -name COLCON_IGNORE -o -name pyvenv.cfg \) -printf '%h/\n')
 find . \( $prune \) -prune -o -type f \( -name '*.yaml' -o -name '*.yml' \) -size -1025k -print | LC_ALL=C sort |
 while IFS= read -r file; do
   while IFS= read -r skip; do
