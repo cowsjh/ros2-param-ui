@@ -24,7 +24,7 @@
 namespace {
 constexpr int kRecentRepos = 8;
 constexpr int kLoadsAtOnce = 3;
-enum PresetAction { kUse, kSave, kDelete };
+enum PresetAction { kUse, kSave, kDelete, kDefault };
 
 QString groupOf(const QString & name) { return name.section('.', 0, -2); }
 
@@ -47,6 +47,15 @@ bool MainWindow::Model::changed(const Param & p) const
 {
   const auto it = baseline.find(p.name);
   return it != baseline.end() && !sameValue(it->second, p.value);
+}
+
+// The committed YAML value, but not where a launch file had set another one: that one stays.
+QVariant MainWindow::Model::standard(const Param & p) const
+{
+  const auto it = baseline.find(p.name);
+  const QVariant start = it == baseline.end() ? p.value : it->second;
+  if (!p.committed.isValid() || p.readOnly) return start;
+  return !file.isEmpty() || sameValue(start, p.yaml) ? p.committed : start;
 }
 
 MainWindow::MainWindow(QWidget * parent)
@@ -216,7 +225,7 @@ void MainWindow::joinYaml(Model & m)
 {
   QString package;
   m.files.clear();
-  for (auto & p : m.params) p.yaml = {};
+  for (auto & p : m.params) p.yaml = p.committed = {};
   for (const auto & y : yamlNodes_) {
     if (y.node != m.node) continue;
     if (package.isEmpty()) package = y.package;
@@ -224,6 +233,7 @@ void MainWindow::joinYaml(Model & m)
       Param * p = m.find(from.name);
       if (!p || m.files.count(p->name) || from.readOnly) continue;
       p->yaml = from.value;
+      p->committed = from.committed;
       m.files[p->name] = y.file;
       if (p->note.isEmpty()) p->note = from.note;
     }
@@ -382,8 +392,9 @@ void MainWindow::showNode(bool again)
   else if (!m->error.isEmpty()) message = m->error;
   else if (!m->loaded) message = tr("Loading…");
   else if (!m->present) message = tr("This node is gone.");
+  const auto remote = RemotePath::parse(repo());
   ui_->nodeTitle->setText(!m ? QString() : m->node.startsWith('/') ? m->node.mid(1) : m->node);
-  ui_->nodePath->setText(!m ? QString() : m->file.isEmpty() ? m->package : m->file);
+  ui_->nodePath->setText(!m ? QString() : m->file.isEmpty() ? m->package : (remote ? remote->host + ": " : QString()) + m->file);
   if (!message.isEmpty()) {
     auto * l = new QLabel(message);
     l->setProperty("role", "muted");
@@ -470,6 +481,7 @@ void MainWindow::updateChanges()
   ui_->changedButton->setText(here ? tr("Changed %1").arg(here) : tr("Changed"));
   ui_->revertAllButton->setEnabled(all);
   ui_->saveButton->setEnabled(unsaved);
+  showIfDefault();
   for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i)
     for (int j = 0; j < ui_->nodeTree->topLevelItem(i)->childCount(); ++j) {
       auto * item = ui_->nodeTree->topLevelItem(i)->child(j);
@@ -492,6 +504,10 @@ void MainWindow::edit(const QString & key, const QString & name, const QVariant 
   if (!p) return;
   const QVariant old = p->value;
   p->value = value;
+  {
+    QSignalBlocker block(ui_->presetBox);
+    ui_->presetBox->setCurrentIndex(-1);
+  }
   updateChanges();
   if (!live()) return;
   ros_.set(key, *p, value, [=, this](const QString & error) {
@@ -546,7 +562,7 @@ void MainWindow::save()
       // Values that differ for another reason (a launch file set them) are offered, not ticked.
       items.push_back({{m.files.at(p.name), m.node, p.name, p.value}, p.yaml, m.changed(p)});
     }
-  SaveDialog dialog(items, this);
+  SaveDialog dialog(PathEdit::shorten(repo()), items, this);
   if (dialog.exec() != QDialog::Accepted) return;
   ui_->saveButton->setEnabled(false);
   ui_->buildStatus->setText(tr("Saving…"));
@@ -563,19 +579,34 @@ void MainWindow::fillPresets()
   QSignalBlocker block(box);
   box->clear();
   const QStringList names = presetNames(repo());
+  box->addItem(tr("Default"), kDefault);
+  box->setItemData(0, tr("The YAML values of the last git commit; values a launch file set stay as they started"), Qt::ToolTipRole);
   for (const auto & n : names) box->addItem(n, kUse);
-  if (!names.isEmpty()) box->insertSeparator(box->count());
+  box->insertSeparator(box->count());
   box->addItem(tr("Save as preset…"), kSave);
   if (!names.isEmpty()) box->addItem(tr("Delete preset…"), kDelete);
-  box->setPlaceholderText(tr("None"));
+  box->setPlaceholderText(tr("Custom"));
   box->setCurrentIndex(-1);
+  showIfDefault();
+}
+
+// Says Default or Custom, unless a preset of the user is in use.
+void MainWindow::showIfDefault()
+{
+  auto * box = ui_->presetBox;
+  if (box->currentIndex() > 0) return;
+  bool same = true;
+  for (const auto & [key, m] : models())
+    same = same && (!m.present || std::all_of(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return p.readOnly || sameValue(p.value, m.standard(p)); }));
+  QSignalBlocker block(box);
+  box->setCurrentIndex(same ? 0 : -1);
 }
 
 void MainWindow::usePreset(int index)
 {
   const int action = ui_->presetBox->itemData(index).toInt();
   const QString name = ui_->presetBox->itemText(index);
-  if (action != kUse) fillPresets();
+  if (action == kSave || action == kDelete) fillPresets();
   bool ok = false;
   if (action == kSave) {
     std::vector<PresetValue> values;
@@ -588,8 +619,13 @@ void MainWindow::usePreset(int index)
     }
     const QString as = QInputDialog::getText(this, tr("Save as preset"), tr("Name for these %1:").arg(count(qsizetype(values.size()), "value")), QLineEdit::Normal, {}, &ok).trimmed();
     if (!ok || as.isEmpty()) return;
+    if (as.compare(tr("Default"), Qt::CaseInsensitive) == 0) {
+      QMessageBox::information(this, tr("Preset"), tr("Default is always there and cannot be replaced. Choose another name."));
+      return;
+    }
     savePreset(repo(), as, values);
-    return fillPresets();
+    fillPresets();
+    return ui_->presetBox->setCurrentText(as);
   }
   if (action == kDelete) {
     const QString which = QInputDialog::getItem(this, tr("Delete preset"), tr("Preset:"), presetNames(repo()), 0, false, &ok);
@@ -600,7 +636,14 @@ void MainWindow::usePreset(int index)
   std::vector<std::tuple<QString, QString, QVariant>> todo;
   int missing = 0;
   bool remote = false;
-  for (const auto & v : loadPreset(repo(), name)) {
+  if (action == kDefault)
+    for (const auto & [key, m] : models())
+      for (const auto & p : m.params) {
+        if (!m.present || p.readOnly || sameValue(p.value, m.standard(p))) continue;
+        remote |= m.remote;
+        todo.push_back({key, p.name, m.standard(p)});
+      }
+  else for (const auto & v : loadPreset(repo(), name)) {
     auto it = std::find_if(models().begin(), models().end(), [&](auto & m) { return m.second.node == v.node && m.second.present && m.second.find(v.param); });
     if (it == models().end()) { ++missing; continue; }
     const Param * p = it->second.find(v.param);
@@ -609,9 +652,14 @@ void MainWindow::usePreset(int index)
     remote |= it->second.remote;
     todo.push_back({it->first, v.param, v.value});
   }
-  if (remote && QMessageBox::question(this, tr("Preset"), tr("Set %1 on the robot now?").arg(count(qsizetype(todo.size()), "value"))) != QMessageBox::Yes)
+  if (remote && !todo.empty() &&
+    QMessageBox::question(this, tr("Preset"), tr("Set %1 on the robot now?").arg(count(qsizetype(todo.size()), "value"))) != QMessageBox::Yes)
     return fillPresets();
   for (const auto & [key, param, value] : todo) apply(key, param, value);
+  {
+    QSignalBlocker block(ui_->presetBox);
+    ui_->presetBox->setCurrentIndex(index);  // the edits had set it to Custom
+  }
   ui_->buildStatus->setText(tr("%1: %2 set").arg(name, count(qsizetype(todo.size()), "value")) + (missing ? tr(", %1 not found").arg(missing) : QString()));
 }
 

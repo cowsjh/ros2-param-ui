@@ -15,6 +15,7 @@ struct Param {
   // bool, qlonglong, double or QString; for the array types a QVariantList of those.
   QVariant value = {};
   QVariant yaml = {};  // value in the YAML file, invalid when the file has none
+  QVariant committed = {};  // the YAML value in the last git commit; the same as yaml outside of git
   std::optional<Range> range = {};
   QStringList choices = {};  // registered by the user: ROS 2 descriptors have no enum
   QString note = {};  // descriptor description or the YAML comment

@@ -11,7 +11,7 @@ class SaveDialog : public QDialog {
   Q_OBJECT
 public:
   struct Item { YamlEdit edit; QVariant old; bool checked; };
-  explicit SaveDialog(const std::vector<Item> & items, QWidget * parent = nullptr);
+  SaveDialog(const QString & repo, const std::vector<Item> & items, QWidget * parent = nullptr);
   std::vector<YamlEdit> chosen() const;
 
 private:

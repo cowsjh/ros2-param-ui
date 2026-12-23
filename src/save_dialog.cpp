@@ -6,7 +6,7 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
-SaveDialog::SaveDialog(const std::vector<Item> & items, QWidget * parent) : QDialog(parent), items_(items), list_(new QListWidget)
+SaveDialog::SaveDialog(const QString & repo, const std::vector<Item> & items, QWidget * parent) : QDialog(parent), items_(items), list_(new QListWidget)
 {
   setWindowTitle(tr("Save to YAML"));
   resize(760, 380);
@@ -22,7 +22,7 @@ SaveDialog::SaveDialog(const std::vector<Item> & items, QWidget * parent) : QDia
   QStringList files;
   for (const auto & i : items_)
     if (!files.contains(i.edit.file)) files << i.edit.file;
-  auto * where = new QLabel(files.join("\n"));
+  auto * where = new QLabel(tr("In %1").arg(repo) + "\n" + files.join("\n"));
   where->setProperty("role", "muted");
   auto * buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
   connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);

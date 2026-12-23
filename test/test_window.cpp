@@ -4,7 +4,10 @@
 #include <QDir>
 #include <QFile>
 #include <QLabel>
+#include <QInputDialog>
 #include <QListWidget>
+#include <QLineEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
@@ -58,6 +61,8 @@ private slots:
     yaml.write("controller:\n  ros__parameters:\n    speed: 1 # tuned\n    FollowPath:\n      gain: 0.5\n      mode: fast\n");
     xml.close();
     yaml.close();
+    for (const QStringList & args : {QStringList{"init", "-q"}, {"add", "."}, {"commit", "-qm", "x"}})
+      QCOMPARE(QProcess::execute("git", QStringList{"-C", dir_.path() + "/repo", "-c", "user.name=x", "-c", "user.email=x@example.com"} + args), 0);
     QSettings("param_ui", "param_ui").setValue("recentRepos", QStringList{dir_.path() + "/repo"});
     QFile qss(":/style.qss");
     if (qss.open(QIODevice::ReadOnly)) qApp->setStyleSheet(qss.readAll());
@@ -180,6 +185,50 @@ private slots:
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
     QTRY_COMPARE(node_->get_parameter("FollowPath.mode").as_string(), "fast");
     QTRY_COMPARE(child<QLabel>("changesLabel")->text(), "No changes");
+  }
+
+  // The file says speed 1.5 since the save above; the last commit says 1.
+  void presets()
+  {
+    auto * box = child<QComboBox>("presetBox");
+    auto choose = [box](const QString & name) {
+      box->setCurrentIndex(box->findText(name));
+      emit box->activated(box->currentIndex());
+    };
+    QTRY_COMPARE(box->currentText(), "Default");
+    row("speed")->setValue(0.7);
+    row("FollowPath.critics")->setValue(QVariantList{"z"});  // not in the file: Default is the start value
+    QCOMPARE(box->currentIndex(), -1);
+    QTRY_COMPARE(node_->get_parameter("speed").as_double(), 0.7);
+    QTimer::singleShot(300, this, [] {
+      auto * dialog = qobject_cast<QInputDialog *>(qApp->activeModalWidget());
+      dialog->setTextValue("slow, wet");
+      dialog->accept();
+    });
+    choose("Save as preset…");
+    QCOMPARE(box->currentText(), "slow, wet");
+
+    choose("Default");
+    QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
+    QTRY_COMPARE(node_->get_parameter("FollowPath.critics").as_string_array(), (std::vector<std::string>{"a", "b"}));
+    QCOMPARE(box->currentText(), "Default");
+    choose("slow, wet");
+    QTRY_COMPARE(node_->get_parameter("speed").as_double(), 0.7);
+    QTRY_COMPARE(node_->get_parameter("FollowPath.critics").as_string_array(), (std::vector<std::string>{"z"}));
+    QCOMPARE(box->currentText(), "slow, wet");
+    choose("Default");
+    QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
+
+    // In YAML mode it brings the committed value back as an edit to save.
+    child<QPushButton>("yamlButton")->click();
+    QTRY_VERIFY(!row("rate"));
+    QCOMPARE(row("speed")->param().value.toDouble(), 1.5);
+    QCOMPARE(box->currentIndex(), -1);
+    choose("Default");
+    QCOMPARE(row("speed")->param().value.toDouble(), 1.0);
+    child<QPushButton>("revertAllButton")->click();
+    child<QPushButton>("runtimeButton")->click();
+    QTRY_VERIFY(row("rate"));
   }
 
   void longPathLeavesTheNodeListAlone()

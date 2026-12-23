@@ -36,6 +36,7 @@ private:
     std::map<QString, QString> files;  // param -> YAML file holding it
     Param * find(const QString & name);
     bool changed(const Param & p) const;
+    QVariant standard(const Param & p) const;  // what the Default preset sets
   };
   using Models = std::map<QString, Model>;  // by node, or by file and node
 
@@ -68,6 +69,7 @@ private:
   void save();
   void fillPresets();
   void usePreset(int index);
+  void showIfDefault();
 
   void setupBuild();
   void rescan();

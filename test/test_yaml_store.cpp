@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
 #include <cmath>
@@ -182,6 +183,9 @@ private slots:
     QFile::setPermissions(d + "bin/ssh", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     qputenv("PATH", (d + "bin:").toLocal8Bit() + qgetenv("PATH"));
 
+    auto git = [&](const QStringList & args) { return QProcess::execute("git", QStringList{"-C", dir.path(), "-c", "user.name=x", "-c", "user.email=x@example.com"} + args); };
+    QCOMPARE(git({"init", "-q"}) + git({"add", file}) + git({"commit", "-qm", "x"}), 0);
+
     YamlStore store;
     std::optional<YamlRepo> repo;
     std::optional<QStringList> errors;
@@ -198,6 +202,8 @@ private slots:
       QCOMPARE(repo->nodes.size(), 1u);
       QCOMPARE(repo->nodes[0].package, "my_nav");
       QCOMPARE(repo->nodes[0].file, file);
+      QCOMPARE(repo->nodes[0].params[0].value.toLongLong(), value);
+      QCOMPARE(repo->nodes[0].params[0].committed.toLongLong(), 1);
       QCOMPARE(repo->warnings.size(), 1);
       save(where, file, ++value);
       QTRY_VERIFY(errors);
