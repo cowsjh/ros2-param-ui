@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>param_ui</name>
+  <version>0.1.0</version>
+  <description>Desktop editor for ROS 2 parameters: live nodes and YAML files</description>
+  <maintainer email="user@example.com">sjh</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>qt6-base-dev</build_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

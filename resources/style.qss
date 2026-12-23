@@ -1,0 +1,69 @@
+* { font-family: "Ubuntu Sans", "Noto Sans CJK KR"; font-size: 13px; color: #d9dee4; }
+QMainWindow, #centralwidget, QScrollArea, #rows { background: #1b1f24; }
+QScrollArea, QSplitter { border: none; }
+QSplitter::handle { background: #2c323a; }
+QToolTip { background: #2c323a; border: 1px solid #434b56; padding: 4px; }
+
+#topBar, #bottomBar { background: #22272e; }
+#topBar { border-bottom: 1px solid #2c323a; }
+#bottomBar { border-top: 1px solid #2c323a; }
+#topBar[real="true"] { background: #a12a2a; border-bottom-color: #c94747; }
+#topBar[real="true"] QLabel { color: #ffffff; }
+#realLabel { font-weight: 700; }
+#sidebar { background: #1f242a; }
+
+QLabel[role="muted"], QLabel[role="range"] { color: #8d98a5; }
+QLabel[role="range"] { font-size: 11px; }
+QLabel[role="note"] { color: #8d98a5; font-size: 12px; }
+QLabel[role="group"] { font-weight: 700; font-size: 14px; padding: 18px 0 6px 0; }
+QLabel#nodeTitle { font-size: 20px; font-weight: 700; }
+QLabel[role="name"] { font-family: "Ubuntu Mono", "DejaVu Sans Mono"; font-size: 14px; }
+QLabel[role="locked"] { color: #8d98a5; font-family: "Ubuntu Mono", "DejaVu Sans Mono"; font-size: 14px; }
+QLabel[role="yaml"] { color: #8d98a5; font-size: 12px; }
+QLabel[role="yaml"][differs="true"] { color: #f0b454; }
+ParamRow { border-bottom: 1px solid #262c33; background: transparent; }
+ParamRow:hover { background: #20252b; }
+ParamRow[changed="true"] { background: #2a2720; }
+
+QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {
+  background: #14171b; border: 1px solid #38404a; border-radius: 4px; padding: 4px 8px; min-height: 20px;
+  selection-background-color: #2f7fd1; }
+QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border-color: #4a9ff0; }
+QComboBox QLineEdit { background: transparent; border: none; padding: 0; min-height: 0; }
+QComboBox QLineEdit[invalid="true"] { color: #ff8f8f; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::down-arrow { image: url(:/chevron.svg); width: 10px; height: 10px; }
+QComboBox QAbstractItemView { background: #22272e; border: 1px solid #38404a; selection-background-color: #2f5f92; }
+
+QPushButton, QToolButton {
+  background: #2c323a; border: 1px solid #38404a; border-radius: 4px; padding: 5px 12px; }
+QPushButton:hover, QToolButton:hover { background: #363e48; }
+QPushButton:focus, QToolButton:focus { border-color: #4a9ff0; }
+QPushButton:checked { background: #2f5f92; border-color: #4a9ff0; color: #ffffff; }
+QPushButton:disabled { color: #626c78; }
+QPushButton#saveButton:enabled { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
+QToolButton[role="icon"] { background: transparent; border: 1px solid transparent; padding: 0; font-size: 16px; color: #626c78; }
+QToolButton[role="icon"]:hover, QToolButton[role="icon"]:focus { border-color: #434b56; color: #d9dee4; }
+QToolButton#undo { color: #f0b454; }
+QToolButton[role="icon"]:checked { color: #f0b454; }
+
+QSlider::groove:horizontal { height: 4px; background: #38404a; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #4a9ff0; border-radius: 2px; }
+QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: #e8edf2; }
+QSlider::handle:horizontal:focus { background: #ffffff; border: 2px solid #4a9ff0; width: 12px; height: 12px; border-radius: 8px; }
+
+QTreeWidget { background: #1f242a; border: none; outline: 0; }
+QTreeWidget::item { padding: 5px 4px; border: none; }
+QTreeWidget::item:hover { background: #262c33; }
+QTreeWidget::item:selected { background: #2f5f92; color: #ffffff; }
+
+QScrollBar:vertical { background: transparent; width: 10px; }
+QScrollBar::handle:vertical { background: #38404a; border-radius: 5px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+QDialog { background: #1b1f24; }
+QPlainTextEdit { background: #14171b; border: none; border-top: 1px solid #2c323a; padding: 6px 10px;
+  font-family: "Ubuntu Mono", "DejaVu Sans Mono"; }
+QLabel[role="preview"] { background: #14171b; border-radius: 4px; padding: 8px 10px;
+  font-family: "Ubuntu Mono", "DejaVu Sans Mono"; }
