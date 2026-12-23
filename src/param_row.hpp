@@ -1,6 +1,7 @@
 #pragma once
 #include <QFrame>
 #include <functional>
+
 #include "param.hpp"
 
 class QLabel;
@@ -10,17 +11,24 @@ class QToolButton;
 class ParamRow : public QFrame {
   Q_OBJECT
 public:
-  explicit ParamRow(const Param & param, QWidget * parent = nullptr);
+  // baseline: the value undo goes back to.
+  ParamRow(const Param & param, const QVariant & baseline, QWidget * parent = nullptr);
   const Param & param() const { return param_; }
-  bool changed() const { return param_.value != initial_; }
+  bool changed() const { return param_.value != baseline_; }
   void setValue(const QVariant & value);  // as if the user entered it
-  void revert() { setValue(initial_); }
+  void showValue(const QVariant & value);  // it changed elsewhere; not while the user drags the slider
+  void showYaml(const QVariant & value);
+  void showError(const QString & why);  // empty clears it
+  void revert() { setValue(baseline_); }
 
 signals:
   void edited(const QString & name, const QVariant & value);  // committed only: a slider sends on release
+  void preferencesChanged(const QString & name);  // favourite or a guessed range
+  void choicesRequested(const QString & name);
 
 protected:
   bool eventFilter(QObject * watched, QEvent * event) override;
+  void contextMenuEvent(QContextMenuEvent * event) override;
 
 private:
   QWidget * makeEditor();
@@ -28,8 +36,10 @@ private:
   void refresh();
 
   Param param_;
-  QVariant initial_;
+  QVariant baseline_;
   std::function<void()> show_;  // value -> editor
+  bool dragging_ = false;
   QLabel * yaml_;
+  QLabel * error_;
   QToolButton * undo_;
 };

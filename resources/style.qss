@@ -67,3 +67,10 @@ QPlainTextEdit { background: #14171b; border: none; border-top: 1px solid #2c323
   font-family: "Ubuntu Mono", "DejaVu Sans Mono"; }
 QLabel[role="preview"] { background: #14171b; border-radius: 4px; padding: 8px 10px;
   font-family: "Ubuntu Mono", "DejaVu Sans Mono"; }
+QLabel[role="error"] { color: #ff8f8f; font-size: 12px; }
+QLineEdit[role="range"] { background: transparent; border: none; border-bottom: 1px dashed #434b56; border-radius: 0;
+  color: #8d98a5; font-size: 11px; padding: 0; min-height: 16px; }
+QLineEdit[role="range"]:focus { border-bottom: 1px solid #4a9ff0; color: #d9dee4; }
+QMenu { background: #22272e; border: 1px solid #38404a; }
+QMenu::item { padding: 6px 18px; }
+QMenu::item:selected { background: #2f5f92; }

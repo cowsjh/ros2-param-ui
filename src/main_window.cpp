@@ -11,6 +11,7 @@
 #include <algorithm>
 
 #include "build_dialog.hpp"
+#include "demo_data.hpp"
 #include "path_edit.hpp"
 #include "ssh.hpp"
 #include "ui_main_window.h"
@@ -224,7 +225,7 @@ void MainWindow::showParams(const std::vector<Param> & params)
     }
     for (const auto & p : params) {
       if (groupOf(p.name) != g) continue;
-      auto * r = new ParamRow(p);
+      auto * r = new ParamRow(p, p.value);
       connect(r, &ParamRow::edited, this, &MainWindow::updateChanges);
       ui_->rowLayout->addWidget(r);
       rows_.push_back(r);

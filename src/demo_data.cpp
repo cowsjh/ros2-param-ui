@@ -1,5 +1,5 @@
 // Mock-up data, taken from nav2_params.yaml. Goes away once the live side is in.
-#include "param.hpp"
+#include "demo_data.hpp"
 
 std::vector<Param> demoParams()
 {
@@ -25,7 +25,7 @@ std::vector<Param> demoParams()
     {.name = "general_goal_checker.xy_goal_tolerance", .type = T::Double, .value = 0.05, .yaml = 0.05,
       .range = R{0, 0.5, 0.01, false}},
     {.name = "general_goal_checker.stateful", .type = T::Bool, .value = true, .yaml = true},
-    {.name = "goal_checker_plugins", .type = T::Array, .value = QStringList{"general_goal_checker"},
-      .yaml = QStringList{"general_goal_checker"}},
+    {.name = "goal_checker_plugins", .type = T::StringArray, .value = QVariantList{"general_goal_checker"},
+      .yaml = QVariantList{"general_goal_checker"}},
   };
 }

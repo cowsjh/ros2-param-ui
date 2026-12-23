@@ -1,26 +1,22 @@
 #include "param_row.hpp"
 
 #include <QComboBox>
-#include <QDoubleSpinBox>
+#include <QContextMenuEvent>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStyle>
 #include <QToolButton>
+#include <algorithm>
 #include <cmath>
 
 #include "toggle.hpp"
 
 namespace {
-QString text(const QVariant & v)
-{
-  if (v.typeId() == QMetaType::QStringList) return "[" + v.toStringList().join(", ") + "]";
-  return v.toString();
-}
-
 QLabel * label(const QString & s, const char * role)
 {
   auto * l = new QLabel(s);
@@ -37,8 +33,8 @@ void setFlag(QWidget * w, const char * name, bool on)
 }
 }  // namespace
 
-ParamRow::ParamRow(const Param & param, QWidget * parent)
-: QFrame(parent), param_(param), initial_(param.value)
+ParamRow::ParamRow(const Param & param, const QVariant & baseline, QWidget * parent)
+: QFrame(parent), param_(param), baseline_(baseline)
 {
   auto * star = new QToolButton;
   star->setProperty("role", "icon");
@@ -50,6 +46,7 @@ ParamRow::ParamRow(const Param & param, QWidget * parent)
   connect(star, &QToolButton::toggled, this, [this, drawStar](bool on) { param_.favorite = on; drawStar(on); });
   star->setChecked(param_.favorite);
   drawStar(param_.favorite);
+  connect(star, &QToolButton::clicked, this, [this] { emit preferencesChanged(param_.name); });
 
   auto * names = new QVBoxLayout;
   names->setSpacing(2);
@@ -62,6 +59,10 @@ ParamRow::ParamRow(const Param & param, QWidget * parent)
     note->setWordWrap(true);
     names->addWidget(note);
   }
+  error_ = label("", "error");
+  error_->setWordWrap(true);
+  error_->hide();
+  names->addWidget(error_);
   auto * nameBox = new QWidget;
   nameBox->setLayout(names);
   names->setContentsMargins(0, 0, 0, 0);
@@ -91,7 +92,7 @@ ParamRow::ParamRow(const Param & param, QWidget * parent)
 
   // The wheel scrolls the list; it must never change a value on a running robot.
   for (auto * w : findChildren<QWidget *>()) {
-    if (qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QSlider *>(w) || qobject_cast<QComboBox *>(w)) {
+    if (qobject_cast<QSlider *>(w) || qobject_cast<QComboBox *>(w)) {
       w->setFocusPolicy(Qt::StrongFocus);
       w->installEventFilter(this);
     }
@@ -108,12 +109,39 @@ bool ParamRow::eventFilter(QObject * watched, QEvent * event)
   return QFrame::eventFilter(watched, event);
 }
 
+void ParamRow::contextMenuEvent(QContextMenuEvent * event)
+{
+  if (param_.type != Param::Type::String || param_.readOnly) return;
+  QMenu menu(this);
+  menu.addAction(tr("Set choices…"), this, [this] { emit choicesRequested(param_.name); });
+  menu.exec(event->globalPos());
+}
+
 void ParamRow::setValue(const QVariant & value)
 {
-  if (param_.readOnly || value == param_.value) return;
+  if (param_.readOnly || value == param_.value) return refresh();
   param_.value = value;
+  showError({});
   refresh();
   emit edited(param_.name, value);
+}
+
+void ParamRow::showValue(const QVariant & value)
+{
+  param_.value = value;
+  if (!dragging_) refresh();
+}
+
+void ParamRow::showYaml(const QVariant & value)
+{
+  param_.yaml = value;
+  refresh();
+}
+
+void ParamRow::showError(const QString & why)
+{
+  error_->setText(why);
+  error_->setVisible(!why.isEmpty());
 }
 
 QWidget * ParamRow::makeEditor()
@@ -125,13 +153,13 @@ QWidget * ParamRow::makeEditor()
 
   if (param_.readOnly) {
     auto * l = label("", "locked");
-    show_ = [this, l] { l->setText(text(param_.value)); };
+    show_ = [this, l] { l->setText(toText(param_.value)); };
     lay->addWidget(l);
     lay->addWidget(label(tr("read-only"), "range"));
     lay->addStretch();
     return box;
   }
-  if (param_.type == T::Int || param_.type == T::Double) {
+  if (param_.isNumber()) {
     delete box;
     return makeNumber();
   }
@@ -149,20 +177,28 @@ QWidget * ParamRow::makeEditor()
     c->setAccessibleName(param_.name);
     c->addItems(param_.choices);
     c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    show_ = [this, c] { c->setCurrentText(param_.value.toString()); };
+    show_ = [this, c] {
+      const QString v = param_.value.toString();
+      if (c->findText(v) < 0) c->addItem(v);
+      c->setCurrentText(v);
+    };
     connect(c, &QComboBox::textActivated, this, [this](const QString & s) { setValue(s); });
     lay->addWidget(c);
     return box;
   }
-  const bool array = param_.type == T::Array;
   auto * e = new QLineEdit;
   e->setAccessibleName(param_.name);
-  show_ = [this, e, array] { e->setText(array ? param_.value.toStringList().join(", ") : param_.value.toString()); };
-  connect(e, &QLineEdit::editingFinished, this, [this, e, array] {
-    if (!array) return setValue(e->text());
-    QStringList items = e->text().split(',', Qt::SkipEmptyParts);
-    for (auto & s : items) s = s.trimmed();
-    setValue(items);
+  if (param_.isArray()) e->setPlaceholderText(tr("empty list"));
+  show_ = [this, e] {
+    e->setText(toText(param_.value));
+    e->setCursorPosition(0);
+  };
+  connect(e, &QLineEdit::editingFinished, this, [this, e] {
+    if (e->text() == toText(param_.value)) return;
+    const QVariant v = fromText(e->text(), param_.type);
+    if (v.isValid()) return setValue(v);
+    refresh();
+    showError(tr("Does not fit the type, not changed"));
   });
   lay->addWidget(e);
   return box;
@@ -176,56 +212,92 @@ QWidget * ParamRow::makeNumber()
   lay->setContentsMargins(0, 0, 0, 0);
   lay->setSpacing(8);
 
-  auto * spin = new QDoubleSpinBox;
-  spin->setAccessibleName(param_.name);
-  spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-  spin->setAlignment(Qt::AlignRight);
-  spin->setFixedWidth(84);
-  spin->setKeyboardTracking(false);
-  spin->setDecimals(isInt ? 0 : 3);
-  const auto r = param_.range;
-  if (r && r->declared) spin->setRange(r->min, r->max);
-  else spin->setRange(-1e9, 1e9);
-  if (r) spin->setSingleStep(r->step);
+  auto * edit = new QLineEdit;  // not a spin box: that rounds doubles and cannot hold a 64-bit integer
+  edit->setAccessibleName(param_.name);
+  edit->setAlignment(Qt::AlignRight);
+  edit->setFixedWidth(100);
+  connect(edit, &QLineEdit::editingFinished, this, [this, edit] {
+    if (edit->text() == toText(param_.value)) return;
+    const QVariant v = fromText(edit->text(), param_.type);
+    if (v.isValid()) return setValue(v);
+    refresh();
+    showError(tr("Not a number, not changed"));
+  });
 
   QSlider * slider = nullptr;
-  if (r) {
+  if (param_.range && param_.range->max - param_.range->min <= 1e9) {
     slider = new QSlider(Qt::Horizontal);
     slider->setAccessibleName(param_.name);
-    slider->setRange(0, std::max(1, int(std::lround((r->max - r->min) / r->step))));
-    const QString hint = r->declared ? tr("Range set by the node") : tr("Guessed range: the node declares none");
-    auto * lo = label(QString::number(r->min), "range");
-    auto * hi = label((r->declared ? "" : "~") + QString::number(r->max), "range");
-    lo->setToolTip(hint);
-    hi->setToolTip(hint);
-    hi->setFixedWidth(34);
-    lay->addWidget(lo);
+    auto fit = [this, slider] {
+      const auto & r = *param_.range;
+      QSignalBlocker b(slider);
+      slider->setRange(0, std::max(1, int(std::ceil((r.max - r.min) / r.step - 1e-6))));
+      slider->setPageStep(std::max(1, slider->maximum() / 10));
+    };
+    fit();
+    auto at = [this, isInt](int pos) -> QVariant {
+      const auto & r = *param_.range;
+      const double v = std::min(r.max, r.min + pos * r.step);
+      if (isInt) return qlonglong(std::llround(v));
+      return QString::number(v, 'g', 12).toDouble();  // 0.15, not 0.15000000000000002
+    };
+    auto bound = [&](bool upper) -> QWidget * {
+      const double v = upper ? param_.range->max : param_.range->min;
+      if (param_.range->declared) {
+        auto * l = label(QString::number(v), "range");
+        l->setToolTip(tr("Range set by the node"));
+        if (upper) l->setFixedWidth(44);
+        return l;
+      }
+      auto * e = new QLineEdit(QString::number(v));
+      e->setProperty("role", "range");
+      e->setFixedWidth(44);
+      e->setAlignment(upper ? Qt::AlignLeft : Qt::AlignRight);
+      e->setToolTip(tr("Slider range, a guess: the node declares none. Click to change"));
+      e->setAccessibleName(param_.name + (upper ? " slider maximum" : " slider minimum"));
+      connect(e, &QLineEdit::editingFinished, this, [this, e, upper, isInt, fit] {
+        auto r = *param_.range;
+        bool ok = false;
+        const double entered = e->text().toDouble(&ok);
+        if (ok) (upper ? r.max : r.min) = entered;
+        if (ok && r.max > r.min && entered != (upper ? param_.range->max : param_.range->min)) {
+          r.step = (r.max - r.min) / 100;
+          if (isInt) r.step = std::max(1.0, std::floor(r.step));
+          param_.range = r;
+          fit();
+          emit preferencesChanged(param_.name);
+        }
+        e->setText(QString::number(upper ? param_.range->max : param_.range->min));
+        refresh();
+      });
+      return e;
+    };
+    lay->addWidget(bound(false));
     lay->addWidget(slider, 1);
-    lay->addWidget(hi);
+    lay->addWidget(bound(true));
     // Dragging only previews the number; the value goes out on release (keyboard steps go out at once).
-    auto at = [r](int pos) { return r->min + pos * r->step; };
-    connect(slider, &QSlider::valueChanged, this, [=, this](int pos) {
-      if (!slider->isSliderDown()) return setValue(isInt ? QVariant(qlonglong(at(pos))) : QVariant(at(pos)));
-      QSignalBlocker b(spin);
-      spin->setValue(at(pos));
+    connect(slider, &QSlider::sliderPressed, this, [this] { dragging_ = true; });
+    connect(slider, &QSlider::valueChanged, this, [this, slider, edit, at](int pos) {
+      if (slider->isSliderDown()) edit->setText(toText(at(pos)));
+      else setValue(at(pos));
     });
-    connect(slider, &QSlider::sliderReleased, this, [=, this] {
-      setValue(isInt ? QVariant(qlonglong(at(slider->value()))) : QVariant(at(slider->value())));
+    connect(slider, &QSlider::sliderReleased, this, [this, slider, at] {
+      dragging_ = false;
+      // A click that moved nothing must not snap the value to the slider's grid.
+      const auto & r = *param_.range;
+      if (slider->value() == std::lround((param_.value.toDouble() - r.min) / r.step)) return refresh();
+      setValue(at(slider->value()));
     });
   } else {
     lay->addStretch();
   }
-  lay->addWidget(spin);
-  connect(spin, &QDoubleSpinBox::valueChanged, this, [this, isInt](double v) {
-    setValue(isInt ? QVariant(qlonglong(v)) : QVariant(v));
-  });
-  show_ = [this, spin, slider, r] {
-    const double v = param_.value.toDouble();
-    QSignalBlocker b(spin);
-    spin->setValue(v);
+  lay->addWidget(edit);
+  show_ = [this, edit, slider] {
+    edit->setText(toText(param_.value));
     if (!slider) return;
-    QSignalBlocker s(slider);
-    slider->setValue(int(std::lround((v - r->min) / r->step)));
+    QSignalBlocker b(slider);
+    const double pos = (param_.value.toDouble() - param_.range->min) / param_.range->step;
+    slider->setValue(int(std::lround(std::clamp(pos, 0.0, double(slider->maximum())))));
   };
   return box;
 }
@@ -234,9 +306,10 @@ void ParamRow::refresh()
 {
   show_();
   const bool differs = param_.yaml.isValid() && param_.yaml != param_.value;
-  yaml_->setText(!param_.yaml.isValid() ? tr("not in yaml") : differs ? "yaml " + text(param_.yaml) : QString());
+  yaml_->setText(!param_.yaml.isValid() ? tr("not in yaml") : differs ? "yaml " + toText(param_.yaml) : QString());
+  yaml_->setToolTip(differs ? toText(param_.yaml) : QString());
   setFlag(yaml_, "differs", differs);
   setFlag(this, "changed", changed());
   undo_->setVisible(changed());
-  undo_->setToolTip(tr("Revert to %1").arg(text(initial_)));
+  undo_->setToolTip(tr("Revert to %1").arg(toText(baseline_)));
 }
