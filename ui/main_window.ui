@@ -164,6 +164,13 @@
         </widget>
        </item>
        <item>
+        <widget class="QLabel" name="machineStatus">
+         <property name="text">
+          <string />
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QLabel" name="batteryStatus">
          <property name="text">
           <string />
@@ -185,7 +192,10 @@
         </widget>
        </item>
        <item>
-        <widget class="QLabel" name="navStatus">
+        <widget class="QPushButton" name="navStatus">
+         <property name="toolTip">
+          <string>State of the Nav2 nodes, restart</string>
+         </property>
          <property name="text">
           <string />
          </property>

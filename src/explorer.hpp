@@ -13,6 +13,7 @@ class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QTextBrowser;
+class Plot;
 
 // Topics, nodes, services, actions, packages and interfaces, each page linking to the others.
 // A page is named by its link: "topic:/scan", "node:/amcl", "type:sensor_msgs/msg/LaserScan", "package:nav2_msgs" ...
@@ -25,7 +26,11 @@ public:
 
 protected:
   void showEvent(QShowEvent *) override { refresh(); }
-  void hideEvent(QHideEvent *) override { measure(); }
+  void hideEvent(QHideEvent *) override
+  {
+    measure();
+    ros_.followTransforms("explorer", false);
+  }
 
 private:
   void refresh();
@@ -35,6 +40,8 @@ private:
   void showRate();
   void receive(const QString & path = {});  // one message; path: only this field of it
   QString page(const QString & link) const;
+  QString transformPage(const QString & frame) const;
+  void showMenu(const QPoint & at);
   QString interfacePage(const QString & type, bool live = false) const;  // live: with the values received
 
   RosClient & ros_;
@@ -54,4 +61,5 @@ private:
   QSet<QString> full_;  // fields whose arrays are shown whole
   QString received_;
   QTextBrowser * text_;
+  Plot * plot_ = nullptr;
 };

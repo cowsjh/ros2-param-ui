@@ -15,6 +15,9 @@ namespace Ui { class MainWindow; }
 
 class PathEdit;
 class Explorer;
+class NavDialog;
+class QMenu;
+class QProcess;
 class QTreeWidgetItem;
 
 class MainWindow : public QMainWindow {
@@ -66,7 +69,12 @@ private:
   void showErrors();
   void explore();
   void showListMenu(const QPoint & at);
-  void openFile(const QString & path, const QString & node, bool terminal);  // path: in the repo; at the node's section
+  void showParamMenu(const QString & name, const QPoint & at);
+  void addOpenActions(QMenu & menu, const QString & path, const QString & node, int line);
+  void openFile(const QString & path, const QString & node, int line, bool terminal);  // path: in the repo; line 0: at the node's section
+  void showNav();
+  void compare();
+  void lookAtMachine();  // disk, CPU and temperature of the robot, over ssh
   void fillTree();
   void showNode(bool again = false);
   void applyFilter();
@@ -98,6 +106,9 @@ private:
   QString shownKey_, shownState_;
   RobotStatus status_;
   Explorer * explorer_ = nullptr;
+  NavDialog * nav_ = nullptr;
+  QProcess * machine_ = nullptr;
+  std::pair<double, double> cpu_;  // busy, all, of the last look
   QPointer<QPlainTextEdit> errorText_;  // while its window is open
   std::vector<ParamRow *> rows_;
   std::vector<std::pair<QWidget *, QString>> groups_;  // heading, group name

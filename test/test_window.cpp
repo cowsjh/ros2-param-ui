@@ -491,6 +491,24 @@ private slots:
     QCOMPARE(opened(file, 0), "--goto " + repo + "ws/src/nav/config/p.yaml:1");
     QCOMPARE(opened(file->child(0), 0), "--goto " + repo + "ws/src/nav/config/p.yaml:1");
     QCOMPARE(opened(find("my_nav"), 0), repo + "ws/src/nav/");
+    // The same on a parameter goes to its own line.
+    tree->setCurrentItem(file->child(0));
+    QTRY_VERIFY(row("speed"));
+    QFile yaml(repo + "ws/src/nav/config/p.yaml");
+    QVERIFY(yaml.open(QIODevice::ReadOnly));
+    int line = 0;
+    while (!yaml.readLine().trimmed().startsWith("speed:")) QVERIFY(++line < 100);
+    QFile::remove(dir_.path() + "/called");
+    QTimer::singleShot(200, this, [] {
+      auto * menu = qobject_cast<QMenu *>(qApp->activePopupWidget());
+      menu->actions().at(0)->trigger();
+      menu->close();
+    });
+    emit row("speed")->menuRequested("speed", QPoint(5, 5));
+    QFile called(dir_.path() + "/called");
+    for (int i = 0; i < 50 && called.size() == 0; ++i) QTest::qWait(100);
+    QVERIFY(called.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(called.readAll()).trimmed(), "--goto " + repo + "ws/src/nav/config/p.yaml:" + QString::number(line + 1));
     qputenv("PATH", before);
     file->setExpanded(false);
 

@@ -24,7 +24,7 @@ public:
 signals:
   void edited(const QString & name, const QVariant & value);  // committed only: a slider sends on release
   void preferencesChanged(const QString & name);  // favourite or a guessed range
-  void choicesRequested(const QString & name);
+  void menuRequested(const QString & name, const QPoint & at);
 
 protected:
   bool eventFilter(QObject * watched, QEvent * event) override;

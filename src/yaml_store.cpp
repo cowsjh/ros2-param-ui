@@ -308,6 +308,7 @@ std::vector<YamlNode> parseYaml(const QByteArray & source, const QString & file,
     readValue(leaf.value, p);
     p.yaml = p.committed = p.value;
     p.note = commentOf(text, lines, leaf);
+    p.line = leaf.value.Mark().line + 1;
     it->params.push_back(p);
   }
   return nodes;

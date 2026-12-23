@@ -19,6 +19,7 @@ struct Param {
   std::optional<Range> range = {};
   QStringList choices = {};  // registered by the user: ROS 2 descriptors have no enum
   QString note = {};  // descriptor description or the YAML comment
+  int line = 0;  // of the YAML file it was read from, from 1
   bool readOnly = false;
   bool favorite = false;
 

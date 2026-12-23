@@ -45,6 +45,22 @@ public:
   // The next message, or the last one of a latched topic. A newer call, or one with an empty topic, drops the older.
   void once(const QString & topic, const QString & type, std::function<void(const FieldValues &, const QString & error)> done);
   void clearErrors();
+  // Every message until the returned handle is dropped; got runs in the GUI thread, seconds is the arrival time. Null: unknown type.
+  std::shared_ptr<void> watch(const QString & topic, const QString & type, std::function<void(double seconds, const FieldValues &)> got);
+  void callService(const QString & name, const QString & type, const QString & yaml, int timeoutMs,
+    std::function<void(const QString & response, const QString & error)> done);
+  void publish(const QString & topic, const QString & type, const QString & yaml, std::function<void(int receivers, const QString & error)> done);
+  void lifecycleState(const QString & node, std::function<void(const QString & state)> done);  // empty: no answer
+
+  struct Transform {
+    QString parent;
+    bool fixed = false;  // from /tf_static
+    double xyz[3] = {}, rpy[3] = {};  // m, degrees
+    double hz = 0, age = 0;  // s since the last one
+  };
+  using Transforms = std::map<QString, Transform>;  // by child frame
+  void followTransforms(const QString & who, bool on);  // received while anyone wants them
+  Transforms transforms() const;
   static bool thisMachineOnly();  // the ROS settings keep it from finding nodes elsewhere
   void load(const QString & node, std::function<void(const std::vector<Param> &, const QString & error)> done);
   void set(const QString & node, const Param & param, const QVariant & value, std::function<void(const QString & error)> done);

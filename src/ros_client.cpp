@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTimer>
 #include <cmath>
 #include <thread>
@@ -20,6 +21,7 @@
 #include <rcl_interfaces/srv/list_parameters.hpp>
 #include <rcl_interfaces/srv/set_parameters.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
 #include <sensor_msgs/msg/battery_state.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 
@@ -170,6 +172,13 @@ private:
   std::deque<Clock::time_point> times_;
 };
 
+struct Frame {
+  geometry_msgs::msg::TransformStamped last;
+  bool fixed = false;
+  Rate rate;
+  std::chrono::steady_clock::time_point at;
+};
+
 struct RosClient::Impl {
   RosClient * q;
   rclcpp::Node::SharedPtr node;
@@ -183,6 +192,10 @@ struct RosClient::Impl {
   QMap<QString, QString> packages;
   RobotStatus status;
   Rate scans;
+  std::mutex framesLock;
+  std::map<QString, Frame> frames;
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> tf;
+  QSet<QString> tfUsers;
   std::shared_ptr<Rate> measured;
   rclcpp::SubscriptionBase::SharedPtr measuring, onceFrom;
   int onceCall = 0;
@@ -352,6 +365,148 @@ void RosClient::clearErrors()
   emit statusChanged(d_->status);
 }
 
+std::shared_ptr<void> RosClient::watch(const QString & topic, const QString & type, std::function<void(double, const FieldValues &)> got)
+{
+  auto alive = std::make_shared<rclcpp::SubscriptionBase::SharedPtr>();
+  try {
+    *alive = d_->node->create_generic_subscription(topic.toStdString(), type.toStdString(), rclcpp::QoS(50).best_effort(),
+      [this, got, weak = std::weak_ptr(alive), type = type.toStdString()](std::shared_ptr<const rclcpp::SerializedMessage> message) {
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        try {
+          d_->gui([got, weak, seconds, values = readMessage(*message, type)] { if (weak.lock()) got(seconds, values); });
+        } catch (const std::exception &) {
+          // the page of the topic says why it cannot be read
+        }
+      });
+  } catch (const std::exception &) {
+    return nullptr;
+  }
+  return alive;
+}
+
+void RosClient::callService(const QString & name, const QString & type, const QString & yaml, int timeoutMs,
+  std::function<void(const QString &, const QString &)> done)
+{
+  struct Call {
+    std::shared_ptr<void> request;
+    rclcpp::GenericClient::SharedPtr client;
+    std::optional<int64_t> id;
+    bool over = false;
+  };
+  auto call = std::make_shared<Call>();
+  auto finish = [call, done](const QString & response, const QString & error) {
+    if (std::exchange(call->over, true)) return;
+    if (call->id) call->client->remove_pending_request(*call->id);
+    done(response, error);
+  };
+  try {
+    call->request = makeMessage(type.toStdString(), yaml);
+    call->client = d_->node->create_generic_client(name.toStdString(), type.toStdString());
+  } catch (const std::exception & e) {
+    return finish({}, QString::fromUtf8(e.what()));
+  }
+  QTimer::singleShot(timeoutMs, this, [finish, call] {
+    finish({}, call->id ? tr("No answer in time. The call may still have had its effect.") : tr("The service is not there"));
+  });
+  auto * ready = new QTimer(this);
+  connect(ready, &QTimer::timeout, this, [this, call, finish, ready, type = type.toStdString()] {
+    if (!call->over && !call->client->service_is_ready()) return;
+    ready->stop();
+    ready->deleteLater();
+    if (call->over) return;
+    call->id = call->client->async_send_request(call->request.get(), [this, finish, type](rclcpp::GenericClient::SharedFuture f) {
+      const QString text = responseYaml(type, f.get().get());
+      d_->gui([finish, text] { finish(text, {}); });
+    }).request_id;
+  });
+  ready->start(50);
+}
+
+void RosClient::publish(const QString & topic, const QString & type, const QString & yaml, std::function<void(int, const QString &)> done)
+{
+  rclcpp::GenericPublisher::SharedPtr publisher;
+  try {
+    makeMessage(type.toStdString(), yaml);  // to find mistakes before anything is created
+    rclcpp::QoS qos(10);  // reliable, so every subscriber takes it
+    const auto all = d_->node->get_subscriptions_info_by_topic(topic.toStdString());
+    if (std::any_of(all.begin(), all.end(), [](const auto & s) { return s.qos_profile().durability() == rclcpp::DurabilityPolicy::TransientLocal; }))
+      qos.transient_local();
+    publisher = d_->node->create_generic_publisher(topic.toStdString(), type.toStdString(), qos);
+  } catch (const std::exception & e) {
+    return done(0, QString::fromUtf8(e.what()));
+  }
+  // Sent before the two sides have found each other it would be lost.
+  auto * ready = new QTimer(this);
+  auto tries = std::make_shared<int>(0);
+  connect(ready, &QTimer::timeout, this, [=, this] {
+    const size_t want = d_->node->count_subscribers(topic.toStdString()), have = publisher->get_subscription_count();
+    if (++*tries < 40 && (have == 0 || have < want)) return;
+    ready->stop();
+    ready->deleteLater();
+    if (have == 0) return done(0, tr("Nobody subscribes to %1").arg(topic));
+    publisher->publish(serialize(type.toStdString(), makeMessage(type.toStdString(), yaml).get()));  // made now for "now"
+    QTimer::singleShot(1000, this, [publisher] {});  // it has to live until the message is out
+    done(int(have), {});
+  });
+  ready->start(50);
+}
+
+void RosClient::lifecycleState(const QString & node, std::function<void(const QString &)> done)
+{
+  using lifecycle_msgs::srv::GetState;
+  d_->call<GetState>(node.toStdString() + "/get_state", std::make_shared<GetState::Request>(),
+    [done](GetState::Response::SharedPtr r) { done(r ? QString::fromStdString(r->current_state.label) : QString()); });
+}
+
+void RosClient::followTransforms(const QString & who, bool wanted)
+{
+  if (wanted) d_->tfUsers << who;
+  else d_->tfUsers.remove(who);
+  const bool on = !d_->tfUsers.isEmpty();
+  if (on != d_->tf.empty()) return;
+  d_->tf.clear();
+  if (!on) return;
+  {
+    std::lock_guard lock(d_->framesLock);
+    d_->frames.clear();
+  }
+  auto take = [this](const tf2_msgs::msg::TFMessage & m, bool fixed) {
+    std::lock_guard lock(d_->framesLock);
+    for (const auto & t : m.transforms) {
+      Frame & f = d_->frames[QString::fromStdString(t.child_frame_id)];
+      f.last = t;
+      f.fixed = fixed;
+      f.at = std::chrono::steady_clock::now();
+      f.rate.add();
+    }
+  };
+  using Message = tf2_msgs::msg::TFMessage::ConstSharedPtr;
+  d_->tf.push_back(d_->node->create_subscription<tf2_msgs::msg::TFMessage>("/tf", rclcpp::QoS(200).best_effort(), [take](const Message m) { take(*m, false); }));
+  d_->tf.push_back(d_->node->create_subscription<tf2_msgs::msg::TFMessage>("/tf_static", rclcpp::QoS(200).transient_local(), [take](const Message m) { take(*m, true); }));
+}
+
+RosClient::Transforms RosClient::transforms() const
+{
+  Transforms result;
+  std::lock_guard lock(d_->framesLock);
+  for (auto & [child, f] : d_->frames) {
+    Transform t;
+    t.parent = QString::fromStdString(f.last.header.frame_id);
+    t.fixed = f.fixed;
+    const auto & p = f.last.transform.translation;
+    const auto & q = f.last.transform.rotation;
+    t.xyz[0] = p.x, t.xyz[1] = p.y, t.xyz[2] = p.z;
+    constexpr double degrees = 180 / M_PI;
+    t.rpy[0] = degrees * std::atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x * q.x + q.y * q.y));
+    t.rpy[1] = degrees * std::asin(std::clamp(2 * (q.w * q.y - q.z * q.x), -1.0, 1.0));
+    t.rpy[2] = degrees * std::atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+    t.hz = f.rate.hz();
+    t.age = std::chrono::duration<double>(std::chrono::steady_clock::now() - f.at).count();
+    result[child] = t;
+  }
+  return result;
+}
+
 bool RosClient::thisMachineOnly()
 {
   const QByteArray range = qgetenv("ROS_AUTOMATIC_DISCOVERY_RANGE");
@@ -418,7 +573,7 @@ void RosClient::Impl::look()
   if (!status.scanTopic.isEmpty()) status.scan = scans.hz();
 
   const std::string nav = "/bt_navigator/get_state";
-  if (!services.count(nav)) status.nav.clear();
+  if (!services.count(nav) || !node->count_services(nav)) status.nav.clear();
   else if (tick % 3 == 0)
     call<lifecycle_msgs::srv::GetState>(nav, std::make_shared<lifecycle_msgs::srv::GetState::Request>(),
       [this](auto r) { status.nav = r ? QString::fromStdString(r->current_state.label) : QString("no answer"); });

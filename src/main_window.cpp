@@ -25,7 +25,9 @@
 #include <functional>
 
 #include "build_dialog.hpp"
+#include "compare_dialog.hpp"
 #include "explorer.hpp"
+#include "nav_dialog.hpp"
 #include "path_delegate.hpp"
 #include "path_edit.hpp"
 #include "preferences.hpp"
@@ -38,7 +40,8 @@ constexpr int kRecentRepos = 8;
 constexpr int kLoadsAtOnce = 3;
 // What an item of the list holds: a node its key and name, a group its id and its file or folder in the repo.
 constexpr int kKeyRole = Qt::UserRole, kNameRole = Qt::UserRole + 1, kGroupRole = Qt::UserRole + 3, kFileRole = Qt::UserRole + 4;
-enum PresetAction { kUse, kSave, kDelete, kDefault };
+constexpr int kMachineMs = 10000;
+enum PresetAction { kUse, kSave, kDelete, kDefault, kCompare };
 
 QString groupOf(const QString & name) { return name.section('.', 0, -2); }
 
@@ -98,6 +101,11 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
     if (item->childCount()) item->setExpanded(!item->isExpanded());
   });
   connect(ui_->exploreButton, &QPushButton::clicked, this, &MainWindow::explore);
+  connect(ui_->navStatus, &QPushButton::clicked, this, &MainWindow::showNav);
+  ui_->machineStatus->hide();
+  auto * machine = new QTimer(this);
+  connect(machine, &QTimer::timeout, this, &MainWindow::lookAtMachine);
+  machine->start(kMachineMs);
   connect(ui_->errorStatus, &QPushButton::clicked, this, &MainWindow::showErrors);
   ui_->nodeTree->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(ui_->nodeTree, &QTreeWidget::customContextMenuRequested, this, &MainWindow::showListMenu);
@@ -223,6 +231,7 @@ void MainWindow::showRepo(const QString & text)
   fillPresets();
   loadYaml();
   rescan();
+  lookAtMachine();
 }
 
 void MainWindow::loadYaml()
@@ -382,7 +391,8 @@ void MainWindow::showStatus(const RobotStatus & s)
     errorText_->setPlainText(s.errors.join('\n'));
     errorText_->moveCursor(QTextCursor::End);
   }
-  for (auto * l : {ui_->linkStatus, ui_->batteryStatus, ui_->speedStatus, ui_->scanStatus, ui_->navStatus})
+  ui_->navStatus->setVisible(live() && !s.nav.isEmpty());
+  for (auto * l : {ui_->linkStatus, ui_->batteryStatus, ui_->speedStatus, ui_->scanStatus})
     l->setVisible(live() && !l->text().isEmpty());
 }
 
@@ -506,7 +516,7 @@ void MainWindow::showNode(bool again)
         if (groupOf(p.name) != g) continue;
         auto * r = new ParamRow(p, m->baseline[p.name]);
         connect(r, &ParamRow::edited, this, [this, key](const QString & name, const QVariant & v) { edit(key, name, v); });
-        connect(r, &ParamRow::choicesRequested, this, &MainWindow::askChoices);
+        connect(r, &ParamRow::menuRequested, this, &MainWindow::showParamMenu);
         connect(r, &ParamRow::preferencesChanged, this, [this, r](const QString & name) {
           Param * p = current() ? current()->find(name) : nullptr;
           if (!p) return;
@@ -685,6 +695,7 @@ void MainWindow::fillPresets()
   box->insertSeparator(box->count());
   box->addItem(tr("Save as preset…"), kSave);
   if (!names.isEmpty()) box->addItem(tr("Delete preset…"), kDelete);
+  box->addItem(tr("Compare…"), kCompare);
   box->setPlaceholderText(tr("Custom"));
   box->setCurrentIndex(-1);
   showIfDefault();
@@ -706,7 +717,8 @@ void MainWindow::usePreset(int index)
 {
   const int action = ui_->presetBox->itemData(index).toInt();
   const QString name = ui_->presetBox->itemText(index);
-  if (action == kSave || action == kDelete) fillPresets();
+  if (action == kSave || action == kDelete || action == kCompare) fillPresets();
+  if (action == kCompare) return compare();
   bool ok = false;
   if (action == kSave) {
     std::vector<PresetValue> values;
@@ -776,18 +788,137 @@ void MainWindow::showListMenu(const QPoint & at)
   if (path.isEmpty()) {
     menu.addAction(isNode ? tr("No YAML file for this node") : tr("Several places: open one of its files"))->setEnabled(false);
   } else {
-    const bool folder = !isNode && item->parent() == nullptr;
-    const bool code = !QStandardPaths::findExecutable("code").isEmpty();
-    const auto remote = RemotePath::parse(repo());
-    if (code || !remote)
-      menu.addAction((folder ? tr("Open folder") : tr("Open file")) + (code ? tr(" in VS Code") : QString()), this, [=, this] { openFile(path, node, false); });
-    if (!folder) menu.addAction(remote ? tr("Edit in a terminal on %1").arg(remote->host) : tr("Edit in a terminal"), this, [=, this] { openFile(path, node, true); });
-    menu.addAction(tr("Copy path"), this, [=, this] { QApplication::clipboard()->setText(repo() + "/" + path); });
+    addOpenActions(menu, path, node, 0);
   }
   menu.exec(ui_->nodeTree->viewport()->mapToGlobal(at));
 }
 
-void MainWindow::openFile(const QString & path, const QString & node, bool terminal)
+void MainWindow::addOpenActions(QMenu & menu, const QString & path, const QString & node, int line)
+{
+  const bool folder = !path.endsWith(".yaml") && !path.endsWith(".yml");
+  const bool code = !QStandardPaths::findExecutable("code").isEmpty();
+  const auto remote = RemotePath::parse(repo());
+  if (code || !remote)
+    menu.addAction((folder ? tr("Open folder") : tr("Open file")) + (code ? tr(" in VS Code") : QString()), this, [=, this] { openFile(path, node, line, false); });
+  if (!folder) menu.addAction(remote ? tr("Edit in a terminal on %1").arg(remote->host) : tr("Edit in a terminal"), this, [=, this] { openFile(path, node, line, true); });
+  menu.addAction(tr("Copy path"), this, [=, this] { QApplication::clipboard()->setText(repo() + "/" + path); });
+}
+
+void MainWindow::showParamMenu(const QString & name, const QPoint & at)
+{
+  const Model * m = current();
+  const Param * p = m ? current()->find(name) : nullptr;
+  if (!p) return;
+  QMenu menu(this);
+  if (const auto place = m->files.find(name); place != m->files.end()) {
+    int line = 0;
+    for (const auto & n : yamlNodes_)
+      if (n.file == place->second.file && n.node == place->second.node)
+        for (const auto & y : n.params) if (y.name == name) line = y.line;
+    addOpenActions(menu, place->second.file, place->second.node, line);
+  } else {
+    menu.addAction(tr("Not in a YAML file of this repo"))->setEnabled(false);
+  }
+  menu.addSeparator();
+  menu.addAction(tr("Copy name"), this, [name] { QApplication::clipboard()->setText(name); });
+  if (live() && !p->readOnly)
+    menu.addAction(tr("Copy as ros2 command"), this, [text = "ros2 param set " + m->node + " " + shellQuote(name) + " " + shellQuote(toText(p->value))] { QApplication::clipboard()->setText(text); });
+  if (p->type == Param::Type::String && !p->readOnly) menu.addAction(tr("Set choices…"), this, [this, name] { askChoices(name); });
+  menu.exec(at);
+}
+
+void MainWindow::showNav()
+{
+  if (!nav_) {
+    nav_ = new NavDialog(ros_, [this](const QString & node, const QString & name) {
+      const auto it = live_.find(node);
+      const Param * p = it == live_.end() ? nullptr : it->second.find(name);
+      return p ? p->value : QVariant();
+    }, [this] { return status_.errors; }, this);
+  }
+  nav_->show();
+  nav_->raise();
+}
+
+void MainWindow::compare()
+{
+  using Values = CompareDialog::Values;
+  auto collect = [this](std::function<QVariant(const Model &, const Param &)> value) {
+    return [this, value] {
+      Values all;
+      for (const auto & [_, m] : models())
+        if (m.present) for (const auto & p : m.params) if (const QVariant v = value(m, p); v.isValid()) all[{m.node, p.name}] = v;
+      return all;
+    };
+  };
+  std::vector<CompareDialog::Side> sides{
+    {live() ? tr("Running now") : tr("Edited"), collect([](const Model &, const Param & p) { return p.value; })},
+    {tr("YAML file"), collect([](const Model &, const Param & p) { return p.yaml; })},
+    {tr("Last git commit"), collect([](const Model &, const Param & p) { return p.committed; })}};
+  if (live()) sides.push_back({tr("When first seen"), collect([](const Model & m, const Param & p) { const auto it = m.baseline.find(p.name); return it == m.baseline.end() ? QVariant() : it->second; })});
+  for (const QString & name : presetNames(repo()))
+    sides.push_back({tr("Preset %1").arg(name), [this, name] {
+      Values all;
+      for (const auto & v : loadPreset(repo(), name)) all[{v.node, v.param}] = v.value;
+      return all;
+    }});
+  auto * dialog = new CompareDialog(std::move(sides), this);
+  connect(dialog, &CompareDialog::chosen, this, [this](const QString & node, const QString & param) {
+    for (const auto & [key, m] : models()) {
+      if (m.node != node) continue;
+      (live() ? liveKey_ : yamlKey_) = key;
+      ui_->allButton->setChecked(true);
+      ui_->searchEdit->setText(param);
+      fillTree();
+      showNode();
+      return;
+    }
+  });
+  dialog->show();
+}
+
+void MainWindow::lookAtMachine()
+{
+  const auto remote = RemotePath::parse(repo());
+  if (!remote) {
+    cpu_ = {};
+    return ui_->machineStatus->clear(), ui_->machineStatus->hide();
+  }
+  if (machine_) return;  // the last look is still out
+  machine_ = new QProcess(this);
+  connect(machine_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+    if (e == QProcess::FailedToStart) machine_->deleteLater(), machine_ = nullptr;
+  });
+  connect(machine_, &QProcess::finished, this, [this, host = remote->host](int code) {
+    const QStringList v = QString::fromUtf8(machine_->readAllStandardOutput()).split('\n');
+    machine_->deleteLater();
+    machine_ = nullptr;
+    const auto now = RemotePath::parse(repo());
+    auto * label = ui_->machineStatus;
+    label->setVisible(code == 0 && v.size() >= 5 && now && now->host == host);
+    if (label->isHidden()) return;
+    const int disk = v[0].section(' ', 0, 0).toInt(), degrees = qRound(v[1].toDouble() / 1000);
+    const double free = v[0].section(' ', 1, 1).toDouble() / 1048576, memory = v[2].toDouble();
+    const std::pair<double, double> cpu{v[3].section(' ', 0, 0).toDouble(), v[3].section(' ', 1, 1).toDouble()};
+    const double busy = cpu_.second > 0 && cpu.second > cpu_.second ? 100 * (cpu.first - cpu_.first) / (cpu.second - cpu_.second) : -1;
+    cpu_ = cpu;
+    QStringList text{tr("Disk %1%").arg(disk)};
+    if (busy >= 0) text << tr("CPU %1%").arg(busy, 0, 'f', 0);
+    if (degrees > 0) text << tr("%1 °C").arg(degrees);
+    const bool alert = disk >= 90 || degrees >= 80 || memory >= 90;
+    if (label->property("alert").toBool() != alert) label->setProperty("alert", alert), restyle(label);  // before the text: it changes the size
+    label->setText((alert ? "⚠ " : "") + text.join("  "));
+    label->setToolTip(tr("%1\nDisk: %2 GB free\nMemory: %3% used").arg(host).arg(free, 0, 'f', 1).arg(memory, 0, 'f', 0));
+  });
+  // One line each: disk % and free KB, m°C, memory %, busy and all CPU ticks.
+  startScript(*machine_, repo(), "df -Pk / | awk 'NR == 2 { print $5 + 0, $4 }'\n"
+    "cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0\n"
+    "awk '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { print 100 * (t - a) / t }' /proc/meminfo\n"
+    "awk '/^cpu / { for (i = 2; i <= 9; ++i) s += $i; print s - $5 - $6, s }' /proc/stat\n");
+  QTimer::singleShot(kMachineMs - 1000, machine_, &QProcess::kill);
+}
+
+void MainWindow::openFile(const QString & path, const QString & node, int at, bool terminal)
 {
   const auto remote = RemotePath::parse(repo());
   const QString in = remote ? remote->path : repo();
@@ -801,7 +932,7 @@ void MainWindow::openFile(const QString & path, const QString & node, bool termi
       QMessageBox::warning(this, windowTitle(), tr("Cannot open %1.").arg(path) + "\n" + QString::fromUtf8(p->readAllStandardError()).trimmed());
       return;
     }
-    const QString file = out[0], line = out[1].isEmpty() ? "1" : out[1];
+    const QString file = out[0], line = at > 0 ? QString::number(at) : out[1].isEmpty() ? "1" : out[1];
     bool started = false;
     if (terminal) {
       const QString edit = "nano +" + line + " " + shellQuote(file);

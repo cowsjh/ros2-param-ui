@@ -109,13 +109,7 @@ bool ParamRow::eventFilter(QObject * watched, QEvent * event)
   return QFrame::eventFilter(watched, event);
 }
 
-void ParamRow::contextMenuEvent(QContextMenuEvent * event)
-{
-  if (param_.type != Param::Type::String || param_.readOnly) return;
-  QMenu menu(this);
-  menu.addAction(tr("Set choices…"), this, [this] { emit choicesRequested(param_.name); });
-  menu.exec(event->globalPos());
-}
+void ParamRow::contextMenuEvent(QContextMenuEvent * event) { emit menuRequested(param_.name, event->globalPos()); }
 
 void ParamRow::setValue(const QVariant & value)
 {

@@ -15,14 +15,15 @@ find_package(yaml-cpp REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
-foreach(package rcl_interfaces lifecycle_msgs nav_msgs sensor_msgs)
+foreach(package rcl_interfaces lifecycle_msgs nav_msgs sensor_msgs tf2_msgs)
   find_package(${package} REQUIRED)
   list(APPEND ros_libraries ${${package}_TARGETS})
 endforeach()
 
 add_library(param_ui_core STATIC
   src/main_window.cpp src/param.cpp src/param_row.cpp src/path_edit.cpp src/ssh.cpp src/builder.cpp src/yaml_store.cpp
-  src/ros_client.cpp src/interfaces.cpp src/echo.cpp src/explorer.cpp src/build_dialog.cpp src/save_dialog.cpp src/preferences.cpp
+  src/ros_client.cpp src/interfaces.cpp src/echo.cpp src/explorer.cpp src/plot.cpp src/send_dialog.cpp
+  src/nav_dialog.cpp src/compare_dialog.cpp src/build_dialog.cpp src/save_dialog.cpp src/preferences.cpp
   ui/main_window.ui ui/build_settings.ui)
 target_include_directories(param_ui_core PRIVATE src)
 target_link_libraries(param_ui_core PUBLIC Qt6::Widgets yaml-cpp::yaml-cpp rclcpp::rclcpp ament_index_cpp::ament_index_cpp
@@ -50,6 +51,15 @@ if(BUILD_TESTING)
   add_test(NAME test_window COMMAND test_window)
   set_tests_properties(test_window PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;ROS_DOMAIN_ID=97;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;ROS_STATIC_PEERS=")
+  add_executable(test_tools test/test_tools.cpp resources/resources.qrc)
+  target_link_libraries(test_tools PRIVATE param_ui_core Qt6::Test)
+  set(domain 90)
+  foreach(case yamlBecomesAMessage callsAService publishesOnce plotsNumbers showsTheTransformTree restartsNav2 comparesValues)
+    add_test(NAME tools_${case} COMMAND test_tools ${case})
+    set_tests_properties(tools_${case} PROPERTIES ENVIRONMENT
+      "QT_QPA_PLATFORM=offscreen;ROS_DOMAIN_ID=${domain};ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;ROS_STATIC_PEERS=")
+    math(EXPR domain "${domain} + 1")
+  endforeach()
   add_executable(test_builder test/test_builder.cpp src/builder.cpp src/ssh.cpp)
   target_link_libraries(test_builder PRIVATE Qt6::Core Qt6::Test)
   # One process per case, so that ctest -j runs the colcon builds side by side.

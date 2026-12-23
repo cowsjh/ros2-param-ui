@@ -1,10 +1,14 @@
 #include "explorer.hpp"
 
+#include <QApplication>
 #include <QButtonGroup>
+#include <QClipboard>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
@@ -15,9 +19,11 @@
 
 #include "interfaces.hpp"
 #include "path_delegate.hpp"
+#include "plot.hpp"
+#include "send_dialog.hpp"
 
 namespace {
-const QStringList kKinds{"topic", "node", "service", "action", "package"};
+const QStringList kKinds{"topic", "node", "service", "action", "package", "tf"};
 constexpr int kRefreshMs = 2000;
 constexpr int kMaxDepth = 6;
 constexpr int kShortArray = 8;
@@ -31,7 +37,7 @@ QString a(const QString & kind, const QString & name, const QString & text = {})
 QString dim(const QString & s) { return "<span style='color:#8d98a5'>" + esc(s) + "</span>"; }
 QString onceLink(const QString & path, const QString & text)
 {
-  return "<a style='color:#e6ebf0' title='" + QObject::tr("Click: receive one message") + "' href='once:" + esc(path) + "'>" + esc(text) + "</a>";
+  return "<a style='color:#e6ebf0' title='" + QObject::tr("Click: receive one message. Right click: plot") + "' href='once:" + esc(path) + "'>" + esc(text) + "</a>";
 }
 QString row(const QStringList & cells)
 {
@@ -82,7 +88,7 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   auto * kinds = new QHBoxLayout;
   kinds->setSpacing(4);
   kinds_ = new QButtonGroup(this);
-  const QStringList names{tr("Topics"), tr("Nodes"), tr("Services"), tr("Actions"), tr("Packages")};
+  const QStringList names{tr("Topics"), tr("Nodes"), tr("Services"), tr("Actions"), tr("Packages"), tr("TF")};
   for (int i = 0; i < names.size(); ++i) {
     auto * b = new QPushButton(names[i]);
     b->setCheckable(true);
@@ -126,21 +132,31 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   splitter->addWidget(side);
   splitter->addWidget(main);
   splitter->setChildrenCollapsible(false);
-  splitter->setSizes({430, 670});
+  splitter->setSizes({460, 640});
   splitter->setStretchFactor(1, 1);
   auto * layout = new QVBoxLayout(this);
   layout->setContentsMargins({});
   layout->addWidget(splitter);
 
-  connect(kinds_, &QButtonGroup::idClicked, this, [this] { fillList(); });
+  connect(kinds_, &QButtonGroup::idClicked, this, [this](int id) {
+    if (kKinds[id] == "tf") open("tf:");  // the whole tree
+    else fillList();
+  });
   connect(search_, &QLineEdit::textChanged, this, [this] { fillList(); });
   connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem * item) {
     if (item) open(item->data(kLinkRole).toString());
   });
   connect(text_, &QTextBrowser::anchorClicked, this, [this](const QUrl & url) {
     if (url.scheme() == "once") receive(url.path());
+    else if (url.scheme() == "send") {
+      const QString link = url.path(), kind = link.section(':', 0, 0), name = link.section(':', 1);
+      const auto & from = kind == "service" ? graph_.services : graph_.topics;
+      if (const auto it = from.find(name); it != from.end()) (new SendDialog(ros_, kind == "service", name, it->second.type, this))->show();
+    }
     else open(url.toString());
   });
+  text_->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(text_, &QTextBrowser::customContextMenuRequested, this, &Explorer::showMenu);
   connect(backButton_, &QPushButton::clicked, this, [this] {
     if (back_.isEmpty()) return;
     const QString to = back_.takeLast();
@@ -223,6 +239,7 @@ void Explorer::showRate()
 
 void Explorer::refresh()
 {
+  ros_.followTransforms("explorer", isVisible() && kKinds[kinds_->checkedId()] == "tf");
   graph_ = ros_.graph();
   packages_ = readPackages_();
   fillList();
@@ -238,6 +255,9 @@ void Explorer::fillList()
   if (kind == "node") for (const auto & [n, _] : graph_.nodes) all[n] = packages_.count(n) ? packages_.at(n) : QString();
   if (kind == "service") for (const auto & [n, t] : graph_.services) all[n] = t.type;
   if (kind == "action") for (const auto & [n, t] : graph_.actions) all[n] = t.type;
+  if (kind == "tf") {
+    for (const auto & [child, t] : ros_.transforms()) all[child], all[t.parent];
+  }
   if (kind == "package") {
     for (const auto & [_, p] : packages_) if (!p.isEmpty()) all[p];
     for (const auto * m : {&graph_.topics, &graph_.services, &graph_.actions})
@@ -285,6 +305,7 @@ QString Explorer::page(const QString & link) const
   };
 
   if (kind == "type") return interfacePage(name);
+  if (kind == "tf") return transformPage(name);
   if (kind == "topic" || kind == "service" || kind == "action") {
     const auto & from = kind == "topic" ? graph_.topics : kind == "service" ? graph_.services : graph_.actions;
     const auto it = from.find(name);
@@ -295,6 +316,7 @@ QString Explorer::page(const QString & link) const
     html += "<p>" + dim(kind == "topic" ? tr("Message ") : tr("Type ")) + a("type", t.type) + "</p>";
     html += section(kind == "topic" ? tr("Published by") : tr("Served by"), ends(t.out));
     if (kind != "service") html += section(kind == "topic" ? tr("Subscribed by") : tr("Followed by"), ends(t.in));
+    if (kind != "action") html += "<p><a href='send:" + esc(link) + "'>" + (kind == "topic" ? tr("Publish a message…") : tr("Call this service…")) + "</a></p>";
     // The fields right here: what is in it is the usual next question.
     return html + interfacePage(t.type, kind == "topic").replace("<h2>", "<hr><h2>");
   }
@@ -328,6 +350,75 @@ QString Explorer::page(const QString & link) const
       section(tr("Interfaces in use"), used) + section(tr("Other interfaces"), rest);
   }
   return gone();
+}
+
+QString Explorer::transformPage(const QString & frame) const
+{
+  const auto all = ros_.transforms();
+  if (all.empty()) return "<h2>TF</h2>" + dim(tr("No transforms received on /tf and /tf_static yet."));
+  auto red = [](const QString & s) { return "<span style='color:#ff8a80'>" + esc(s) + "</span>"; };
+  std::map<QString, QStringList> children;
+  for (const auto & [child, t] : all) children[t.parent] << child;
+  QStringList roots;
+  for (const auto & [parent, _] : children) if (!all.count(parent)) roots << parent;
+
+  QString html = "<h2>" + (frame.isEmpty() ? QString("TF") : esc(frame)) + "</h2>";
+  if (const auto it = all.find(frame); it != all.end()) {
+    const auto & t = it->second;
+    auto three = [](const double * v, int digits) { return QString("%1, %2, %3").arg(v[0], 0, 'f', digits).arg(v[1], 0, 'f', digits).arg(v[2], 0, 'f', digits); };
+    html += "<table>" + row({dim(tr("Parent")), a("tf", t.parent)}) + row({dim(tr("Position x, y, z")), three(t.xyz, 4) + " m"}) +
+      row({dim(tr("Roll, pitch, yaw")), three(t.rpy, 2) + "°"}) + "</table>";
+  }
+  if (roots.size() > 1)
+    html += "<p>" + red(tr("⚠ Not connected: %1 separate trees (%2). A lookup between them fails.").arg(roots.size()).arg(roots.join(", "))) + "</p>";
+  QStringList rows;
+  QSet<QString> seen;  // two publishers can make a circle
+  std::function<void(const QString &, int)> add = [&](const QString & name, int depth) {
+    if (seen.contains(name)) return;
+    seen << name;
+    QString state;
+    if (const auto it = all.find(name); it != all.end()) {
+      const auto & t = it->second;
+      state = t.fixed ? dim(tr("static")) : t.age > 2 ? red(tr("⚠ no update for %1 s").arg(t.age, 0, 'f', 0)) : dim(tr("%1 Hz").arg(t.hz, 0, 'f', 1));
+    }
+    const QString link = a("tf", name);
+    rows << row({QString("&nbsp;").repeated(depth * 5) + (name == frame ? "<b>" + link + "</b>" : link), state});
+    for (const auto & c : children[name]) add(c, depth + 1);
+  };
+  for (const auto & r : roots) add(r, 0);
+  for (const auto & [child, _] : all) add(child, 0);  // what is left goes in a circle
+  return html + "<h3>" + tr("Tree") + "</h3><table>" + rows.join(QString()) + "</table>";
+}
+
+void Explorer::showMenu(const QPoint & at)
+{
+  const QString link = text_->anchorAt(at), path = link.section(':', 1);
+  const auto topic = graph_.topics.find(link_.section(':', 1));
+  if (!link.startsWith("once:") || path.isEmpty() || topic == graph_.topics.end()) {
+    std::unique_ptr<QMenu> menu(text_->createStandardContextMenu(at));
+    menu->exec(text_->viewport()->mapToGlobal(at));
+    return;
+  }
+  QMenu menu(this);
+  const auto value = values_.find(path);
+  auto plots = [](const QString & v) { bool ok = false; v.toDouble(&ok); return ok || v == "true" || v == "false"; };
+  if (value == values_.end() || value->second.first.isEmpty()) {
+    menu.addAction(tr("Receive a message first: click the name"))->setEnabled(false);
+  } else {
+    const auto & v = value->second;
+    auto plot = [this, name = topic->first, type = topic->second.type, path](int index) {
+      if (!plot_) plot_ = new Plot(ros_, this);
+      const QString why = plot_->add(name, type, path, index);
+      plot_->show();
+      plot_->raise();
+      if (!why.isEmpty()) QMessageBox::information(plot_, tr("Plot"), why);
+    };
+    if (!plots(v.first[0])) menu.addAction(tr("Not a number: cannot be plotted"))->setEnabled(false);
+    else if (!v.list) menu.addAction(tr("Plot"), this, [plot] { plot(-1); });
+    else for (int i = 0; i < std::min<int>(12, int(v.first.size())); ++i) menu.addAction(tr("Plot [%1]  %2").arg(i).arg(v.first[i]), this, [plot, i] { plot(i); });
+    menu.addAction(tr("Copy value"), this, [text = v.text(FieldValue::kKept)] { QApplication::clipboard()->setText(text); });
+  }
+  menu.exec(text_->viewport()->mapToGlobal(at));
 }
 
 QString Explorer::interfacePage(const QString & type, bool live) const
