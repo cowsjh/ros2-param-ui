@@ -86,6 +86,18 @@ QVariant fromText(const QString & text, Param::Type type)
   return list;
 }
 
+bool sameValue(const QVariant & a, const QVariant & b)
+{
+  if (a.typeId() == QMetaType::QVariantList && b.typeId() == QMetaType::QVariantList) {
+    const auto x = a.toList(), y = b.toList();
+    return std::equal(x.begin(), x.end(), y.begin(), y.end(), sameValue);
+  }
+  auto number = [](const QVariant & v) { return v.typeId() == QMetaType::Double || v.typeId() == QMetaType::LongLong; };
+  if (a.typeId() != b.typeId() && number(a) && number(b)) return a.toDouble() == b.toDouble();
+  if (a.typeId() == QMetaType::Double && b.typeId() == QMetaType::Double && std::isnan(a.toDouble())) return std::isnan(b.toDouble());
+  return a.typeId() == b.typeId() && a == b;
+}
+
 std::optional<Param::Range> guessRange(const Param & p)
 {
   if (!p.isNumber()) return {};

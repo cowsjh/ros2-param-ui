@@ -1,0 +1,376 @@
+#include "ros_client.hpp"
+
+#include <rmw/rmw.h>
+#include <unistd.h>
+
+#include <QDir>
+#include <QFile>
+#include <QRegularExpression>
+#include <QTimer>
+#include <cmath>
+#include <thread>
+
+#include <lifecycle_msgs/srv/get_state.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <rcl_interfaces/msg/log.hpp>
+#include <rcl_interfaces/msg/parameter_event.hpp>
+#include <rcl_interfaces/srv/describe_parameters.hpp>
+#include <rcl_interfaces/srv/get_parameters.hpp>
+#include <rcl_interfaces/srv/list_parameters.hpp>
+#include <rcl_interfaces/srv/set_parameters.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/battery_state.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
+
+using namespace std::chrono_literals;
+using rcl_interfaces::msg::ParameterType;
+using rcl_interfaces::msg::ParameterValue;
+using T = Param::Type;
+
+namespace {
+constexpr int kAnswerMs = 8000;
+constexpr int kStatusMs = 1000;
+
+template<typename Vector>
+QVariantList toList(const Vector & v)
+{
+  QVariantList out;
+  for (const auto & x : v) {
+    if constexpr (std::is_same_v<std::decay_t<decltype(x)>, std::string>) out << QString::fromStdString(x);
+    else if constexpr (std::is_same_v<Vector, std::vector<int64_t>>) out << qlonglong(x);
+    else if constexpr (std::is_same_v<Vector, std::vector<bool>>) out << bool(x);
+    else out << x;
+  }
+  return out;
+}
+
+// false for a value this editor cannot hold.
+bool readValue(const ParameterValue & v, Param & p)
+{
+  auto put = [&p](T type, const QVariant & value) { p.type = type; p.value = value; return true; };
+  switch (v.type) {
+    case ParameterType::PARAMETER_BOOL: return put(T::Bool, v.bool_value);
+    case ParameterType::PARAMETER_INTEGER: return put(T::Int, qlonglong(v.integer_value));
+    case ParameterType::PARAMETER_DOUBLE: return put(T::Double, v.double_value);
+    case ParameterType::PARAMETER_STRING: return put(T::String, QString::fromStdString(v.string_value));
+    case ParameterType::PARAMETER_BOOL_ARRAY: return put(T::BoolArray, toList(v.bool_array_value));
+    case ParameterType::PARAMETER_INTEGER_ARRAY: return put(T::IntArray, toList(v.integer_array_value));
+    case ParameterType::PARAMETER_DOUBLE_ARRAY: return put(T::DoubleArray, toList(v.double_array_value));
+    case ParameterType::PARAMETER_STRING_ARRAY: return put(T::StringArray, toList(v.string_array_value));
+    default: return false;
+  }
+}
+
+ParameterValue writeValue(T type, const QVariant & value)
+{
+  ParameterValue v;
+  const QVariantList list = value.toList();
+  switch (type) {
+    case T::Bool: v.type = ParameterType::PARAMETER_BOOL; v.bool_value = value.toBool(); break;
+    case T::Int: v.type = ParameterType::PARAMETER_INTEGER; v.integer_value = value.toLongLong(); break;
+    case T::Double: v.type = ParameterType::PARAMETER_DOUBLE; v.double_value = value.toDouble(); break;
+    case T::String: v.type = ParameterType::PARAMETER_STRING; v.string_value = value.toString().toStdString(); break;
+    case T::BoolArray:
+      v.type = ParameterType::PARAMETER_BOOL_ARRAY;
+      for (const auto & x : list) v.bool_array_value.push_back(x.toBool());
+      break;
+    case T::IntArray:
+      v.type = ParameterType::PARAMETER_INTEGER_ARRAY;
+      for (const auto & x : list) v.integer_array_value.push_back(x.toLongLong());
+      break;
+    case T::DoubleArray:
+      v.type = ParameterType::PARAMETER_DOUBLE_ARRAY;
+      for (const auto & x : list) v.double_array_value.push_back(x.toDouble());
+      break;
+    case T::StringArray:
+      v.type = ParameterType::PARAMETER_STRING_ARRAY;
+      for (const auto & x : list) v.string_array_value.push_back(x.toString().toStdString());
+      break;
+  }
+  return v;
+}
+
+Param describe(const ParameterValue & value, const rcl_interfaces::msg::ParameterDescriptor & info)
+{
+  Param p;
+  p.name = QString::fromStdString(info.name);
+  p.readOnly = info.read_only;
+  if (!readValue(value, p)) {
+    p.readOnly = true;
+    p.value = value.type == ParameterType::PARAMETER_BYTE_ARRAY ? QString("%1 bytes").arg(value.byte_array_value.size()) : QString("not set");
+  }
+  p.note = QString::fromStdString(info.description + (info.additional_constraints.empty() ? "" : " " + info.additional_constraints)).simplified();
+  // A step of 0 means any value in the range: give the slider 100 steps.
+  if (p.type == T::Double && !info.floating_point_range.empty()) {
+    const auto & r = info.floating_point_range[0];
+    if (r.to_value > r.from_value) p.range = Param::Range{r.from_value, r.to_value, r.step > 0 ? r.step : (r.to_value - r.from_value) / 100, true};
+  }
+  if (p.type == T::Int && !info.integer_range.empty()) {
+    const auto & r = info.integer_range[0];
+    if (r.to_value > r.from_value) p.range = Param::Range{double(r.from_value), double(r.to_value), std::max(1.0, double(r.step)), true};
+  }
+  return p;
+}
+
+// Package of a process of this machine: its program or script is in .../lib/<package>/.
+QString packageOf(qint64 pid)
+{
+  QFile f(QString("/proc/%1/cmdline").arg(pid));
+  if (!f.open(QIODevice::ReadOnly)) return {};
+  static const QRegularExpression lib("/lib/([^/]+)/[^/]+$");
+  for (const auto & arg : f.readAll().split('\0').mid(0, 2)) {
+    const auto m = lib.match(QString::fromUtf8(arg));
+    if (m.hasMatch()) return m.captured(1);
+  }
+  return {};
+}
+
+// "__node:=name" of the processes in this domain -> package. Nodes composed into a container are not found this way.
+QMap<QString, QString> localPackages()
+{
+  QMap<QString, QString> out;
+  for (const auto & pid : QDir("/proc").entryList({"[0-9]*"}, QDir::Dirs)) {
+    QFile f("/proc/" + pid + "/cmdline");
+    if (!f.open(QIODevice::ReadOnly)) continue;
+    const QByteArray line = f.readAll();
+    const QString package = line.contains("/lib/") ? packageOf(pid.toLongLong()) : QString();
+    if (package.isEmpty()) continue;
+    static const QRegularExpression given("__node:=([^\\0]+)");
+    const auto m = given.match(QString::fromUtf8(line));
+    const QString program = QString::fromUtf8(line.split('\0').value(line.split('\0').value(0).contains("/lib/" + package.toUtf8()) ? 0 : 1)).section('/', -1);
+    out[m.hasMatch() ? m.captured(1) : program.section(".py", 0, 0)] = package;
+  }
+  return out;
+}
+}  // namespace
+
+struct RosClient::Impl {
+  RosClient * q;
+  rclcpp::Node::SharedPtr node;
+  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor;  // needs rclcpp::init first
+  std::thread thread;
+  QTimer poll;
+  std::map<std::string, rclcpp::ClientBase::SharedPtr> clients;
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> fixed;
+  std::map<std::string, rclcpp::SubscriptionBase::SharedPtr> found;  // message type -> subscription
+  std::vector<LiveNode> nodes;
+  QMap<QString, QString> packages;
+  RobotStatus status;
+  std::atomic<int> scans{0};
+  int tick = 0;
+
+  template<typename F>
+  void gui(F && f) { QMetaObject::invokeMethod(q, std::forward<F>(f), Qt::QueuedConnection); }
+
+  // Calls a service; done runs once in the GUI thread, with null after kAnswerMs without an answer.
+  template<typename Service>
+  void call(const std::string & name, typename Service::Request::SharedPtr request,
+    std::function<void(typename Service::Response::SharedPtr)> done)
+  {
+    auto & slot = clients[name];
+    if (!slot) slot = node->create_client<Service>(name);
+    auto client = std::static_pointer_cast<rclcpp::Client<Service>>(slot);
+    auto once = std::make_shared<bool>(false);
+    auto finish = [once, done](typename Service::Response::SharedPtr r) {
+      if (std::exchange(*once, true)) return;
+      done(r);
+    };
+    auto id = std::make_shared<std::optional<int64_t>>();
+    QTimer::singleShot(kAnswerMs, q, [client, finish, once, id] {
+      if (!*once && *id) client->remove_pending_request(**id);
+      finish(nullptr);
+    });
+    // A request sent before the two sides have found each other is lost, so wait for that first.
+    auto * ready = new QTimer(q);
+    auto send = [this, client, request, finish, ready, once, id] {
+      if (!*once && !client->service_is_ready()) return;
+      ready->deleteLater();
+      ready->stop();
+      if (*once) return;
+      *id = client->async_send_request(request, [this, finish](typename rclcpp::Client<Service>::SharedFuture f) {
+        gui([finish, r = f.get()] { finish(r); });
+      }).request_id;
+    };
+    QObject::connect(ready, &QTimer::timeout, q, send);
+    ready->start(50);
+  }
+
+  // The first topic of a type, the usual name if there is one.
+  template<typename Message>
+  void follow(const std::map<std::string, std::vector<std::string>> & topics, const std::string & type, const std::string & usual,
+    std::function<void(const Message &, const std::string & topic)> got)
+  {
+    if (found.count(type)) return;
+    std::string topic;
+    for (const auto & [name, types] : topics) {
+      if (std::find(types.begin(), types.end(), type) == types.end()) continue;
+      if (name == usual || topic.empty()) topic = name;
+    }
+    if (topic.empty()) return;
+    found[type] = node->create_subscription<Message>(topic, rclcpp::SensorDataQoS().keep_last(1),
+      [got, topic](const typename Message::ConstSharedPtr m) { got(*m, topic); });
+  }
+
+  void look();
+  void lookNodes(const std::map<std::string, std::vector<std::string>> & services);
+};
+
+bool RosClient::thisMachineOnly()
+{
+  const QByteArray range = qgetenv("ROS_AUTOMATIC_DISCOVERY_RANGE");
+  return (range == "LOCALHOST" || range == "OFF") && qEnvironmentVariableIsEmpty("ROS_STATIC_PEERS");
+}
+
+RosClient::RosClient(QObject * parent) : QObject(parent), d_(new Impl)
+{
+  d_->q = this;
+  if (!rclcpp::ok()) rclcpp::init(0, nullptr, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  auto options = rclcpp::NodeOptions().start_parameter_services(false).start_parameter_event_publisher(true).enable_rosout(false);
+  d_->node = std::make_shared<rclcpp::Node>("param_ui_" + std::to_string(getpid()), options);
+
+  d_->fixed.push_back(d_->node->create_subscription<rcl_interfaces::msg::ParameterEvent>("/parameter_events", rclcpp::ParameterEventsQoS(),
+    [this](const rcl_interfaces::msg::ParameterEvent::ConstSharedPtr e) {
+      for (const auto & c : e->changed_parameters) {
+        Param p;
+        if (!readValue(c.value, p)) continue;
+        d_->gui([this, node = QString::fromStdString(e->node), name = QString::fromStdString(c.name), v = p.value] {
+          emit parameterChanged(node, name, v);
+        });
+      }
+    }));
+  d_->fixed.push_back(d_->node->create_subscription<rcl_interfaces::msg::Log>("/rosout", rclcpp::QoS(100),
+    [this](const rcl_interfaces::msg::Log::ConstSharedPtr m) {
+      if (m->level < rcl_interfaces::msg::Log::ERROR) return;
+      d_->gui([this, text = QString::fromStdString(m->name + ": " + m->msg)] {
+        ++d_->status.errors;
+        d_->status.lastError = text;
+      });
+    }));
+
+  d_->executor = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
+  d_->executor->add_node(d_->node);
+  d_->thread = std::thread([this] { d_->executor->spin(); });
+  connect(&d_->poll, &QTimer::timeout, this, [this] { d_->look(); });
+  d_->poll.start(kStatusMs);
+}
+
+RosClient::~RosClient()
+{
+  d_->executor->cancel();
+  if (d_->thread.joinable()) d_->thread.join();
+}
+
+void RosClient::Impl::look()
+{
+  const auto topics = node->get_topic_names_and_types();
+  const auto services = node->get_service_names_and_types();
+  lookNodes(services);
+
+  follow<sensor_msgs::msg::BatteryState>(topics, "sensor_msgs/msg/BatteryState", "/battery_state", [this](const auto & m, const auto &) {
+    gui([this, v = double(m.voltage)] { status.battery = v; });
+  });
+  follow<nav_msgs::msg::Odometry>(topics, "nav_msgs/msg/Odometry", "/odom", [this](const auto & m, const auto &) {
+    gui([this, v = std::hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)] { status.speed = v; });
+  });
+  follow<sensor_msgs::msg::LaserScan>(topics, "sensor_msgs/msg/LaserScan", "/scan", [this](const auto &, const auto & topic) {
+    if (scans++ == 0) gui([this, topic] { status.scanTopic = QString::fromStdString(topic); });
+  });
+  if (!status.scanTopic.isEmpty()) {
+    const double hz = scans.exchange(0) * 1000.0 / kStatusMs;
+    status.scan = hz == 0 ? 0 : 0.6 * status.scan.value_or(hz) + 0.4 * hz;
+  }
+
+  const std::string nav = "/bt_navigator/get_state";
+  if (!services.count(nav)) status.nav.clear();
+  else if (tick % 3 == 0)
+    call<lifecycle_msgs::srv::GetState>(nav, std::make_shared<lifecycle_msgs::srv::GetState::Request>(),
+      [this](auto r) { status.nav = r ? QString::fromStdString(r->current_state.label) : QString("no answer"); });
+  ++tick;
+  emit q->statusChanged(status);
+}
+
+void RosClient::Impl::lookNodes(const std::map<std::string, std::vector<std::string>> & services)
+{
+  // Fast DDS puts a machine id into bytes 2-3 of every endpoint id, so a node elsewhere can be told from one here.
+  const bool fast = std::string(rmw_get_implementation_identifier()).find("fastrtps") != std::string::npos;
+  std::map<std::string, std::array<uint8_t, 2>> machine;
+  if (fast)
+    for (const auto & e : node->get_publishers_info_by_topic("/parameter_events")) {
+      const std::string ns = e.node_namespace() == "/" ? "" : e.node_namespace();
+      machine[ns + "/" + e.node_name()] = {e.endpoint_gid()[2], e.endpoint_gid()[3]};
+    }
+  const auto own = machine.find(node->get_fully_qualified_name());
+
+  const std::string suffix = "/list_parameters";
+  std::vector<LiveNode> now;
+  bool unknown = false;
+  for (const auto & [name, types] : services) {
+    if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+    if (types.empty() || types[0] != "rcl_interfaces/srv/ListParameters") continue;
+    const std::string full = name.substr(0, name.size() - suffix.size());
+    const std::string last = full.substr(full.rfind('/') + 1);
+    if (last.empty() || last[0] == '_' || last.rfind("param_ui_", 0) == 0 || last.rfind("launch_ros_", 0) == 0) continue;
+    LiveNode n;
+    n.name = QString::fromStdString(full);
+    const auto m = machine.find(full);
+    n.remote = fast ? own != machine.end() && m != machine.end() && m->second != own->second : !thisMachineOnly();
+    if (!n.remote) n.package = packages.value(QString::fromStdString(last));
+    unknown |= !n.remote && n.package.isEmpty();
+    now.push_back(n);
+  }
+  auto equal = [](const LiveNode & a, const LiveNode & b) { return a.name == b.name && a.package == b.package && a.remote == b.remote; };
+  if (std::equal(now.begin(), now.end(), nodes.begin(), nodes.end(), equal)) return;
+  if (unknown) {
+    packages = localPackages();
+    for (auto & n : now)
+      if (!n.remote) n.package = packages.value(n.name.section('/', -1));
+  }
+  nodes = now;
+  emit q->nodesChanged(nodes);
+}
+
+void RosClient::load(const QString & node, std::function<void(const std::vector<Param> &, const QString &)> done)
+{
+  using namespace rcl_interfaces::srv;
+  const std::string base = node.toStdString();
+  const QString silent = tr("%1 does not answer").arg(node);
+  d_->call<ListParameters>(base + "/list_parameters", std::make_shared<ListParameters::Request>(), [=, this](ListParameters::Response::SharedPtr list) {
+    if (!list) return done({}, silent);
+    auto ask = std::make_shared<GetParameters::Request>();
+    ask->names = list->result.names;
+    d_->call<GetParameters>(base + "/get_parameters", ask, [=, this](GetParameters::Response::SharedPtr values) {
+      if (!values) return done({}, silent);
+      auto info = std::make_shared<DescribeParameters::Request>();
+      info->names = ask->names;
+      d_->call<DescribeParameters>(base + "/describe_parameters", info, [=](DescribeParameters::Response::SharedPtr descriptors) {
+        if (!descriptors) return done({}, silent);
+        // An undeclared name in the list makes the whole answer empty.
+        if (values->values.size() != ask->names.size() || descriptors->descriptors.size() != ask->names.size())
+          return done({}, tr("%1 changed its parameters while they were read").arg(node));
+        std::vector<Param> params;
+        for (size_t i = 0; i < ask->names.size(); ++i) {
+          params.push_back(describe(values->values[i], descriptors->descriptors[i]));
+          params.back().name = QString::fromStdString(ask->names[i]);
+        }
+        std::sort(params.begin(), params.end(), [](const auto & a, const auto & b) { return a.name < b.name; });
+        done(params, {});
+      });
+    });
+  });
+}
+
+void RosClient::set(const QString & node, const Param & param, const QVariant & value, std::function<void(const QString &)> done)
+{
+  using rcl_interfaces::srv::SetParameters;
+  auto request = std::make_shared<SetParameters::Request>();
+  request->parameters.resize(1);
+  request->parameters[0].name = param.name.toStdString();
+  request->parameters[0].value = writeValue(param.type, value);
+  d_->call<SetParameters>(node.toStdString() + "/set_parameters", request, [done, node](SetParameters::Response::SharedPtr r) {
+    if (!r) return done(tr("No answer from the node: the value may or may not be set"));
+    if (r->results.empty()) return done(tr("The node refused the value"));
+    const auto & result = r->results[0];
+    if (result.successful) return done({});
+    done(result.reason.empty() ? tr("The node refused the value") : QString::fromStdString(result.reason));
+  });
+}

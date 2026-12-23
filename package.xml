@@ -7,6 +7,11 @@
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <build_depend>qt6-base-dev</build_depend>
+  <depend>lifecycle_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
   <depend>yaml-cpp</depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

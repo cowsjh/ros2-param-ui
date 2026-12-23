@@ -305,7 +305,7 @@ QWidget * ParamRow::makeNumber()
 void ParamRow::refresh()
 {
   show_();
-  const bool differs = param_.yaml.isValid() && param_.yaml != param_.value;
+  const bool differs = param_.yaml.isValid() && !sameValue(param_.yaml, param_.value);
   yaml_->setText(!param_.yaml.isValid() ? tr("not in yaml") : differs ? "yaml " + toText(param_.yaml) : QString());
   yaml_->setToolTip(differs ? toText(param_.yaml) : QString());
   setFlag(yaml_, "differs", differs);

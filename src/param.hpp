@@ -29,5 +29,7 @@ struct Param {
 // fromText returns an invalid QVariant when the text does not fit the type.
 QString toText(const QVariant & value);
 QVariant fromText(const QString & text, Param::Type type);
+// Equal, also when one side is 1 and the other 1.0 (YAML files often write a double without the dot).
+bool sameValue(const QVariant & a, const QVariant & b);
 // A slider range for a number whose node declares none: 0 (or -x for negatives) up to about twice the value.
 std::optional<Param::Range> guessRange(const Param & param);

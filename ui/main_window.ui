@@ -156,42 +156,42 @@
        <item>
         <widget class="QLabel" name="linkStatus">
          <property name="text">
-          <string>● Connected</string>
+          <string />
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="batteryStatus">
          <property name="text">
-          <string>12.1 V</string>
+          <string />
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="speedStatus">
          <property name="text">
-          <string>0.20 m/s</string>
+          <string />
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="scanStatus">
          <property name="text">
-          <string>/scan 10 Hz</string>
+          <string />
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="navStatus">
          <property name="text">
-          <string>Nav2 active</string>
+          <string />
          </property>
         </widget>
        </item>
        <item>
         <widget class="QLabel" name="errorStatus">
          <property name="text">
-          <string>No errors</string>
+          <string />
          </property>
         </widget>
        </item>
@@ -296,14 +296,14 @@
           <item>
            <widget class="QLabel" name="nodeTitle">
             <property name="text">
-             <string>controller_server</string>
+             <string />
             </property>
            </widget>
           </item>
           <item>
            <widget class="QLabel" name="nodePath">
             <property name="text">
-             <string>waffle_navigation</string>
+             <string />
             </property>
             <property name="role" stdset="0">
              <string>muted</string>
@@ -469,17 +469,7 @@
        </item>
        <item>
         <widget class="QComboBox" name="presetBox">
-         <item>
-          <property name="text">
-           <string>Precise</string>
-          </property>
-         </item>
-         <item>
-          <property name="text">
-           <string>Fast</string>
-          </property>
-         </item>
-        </widget>
+         </widget>
        </item>
        <item>
         <widget class="QPushButton" name="revertAllButton">

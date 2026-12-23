@@ -12,12 +12,19 @@ add_compile_options(-Wall -Wextra)
 find_package(ament_cmake REQUIRED)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 find_package(yaml-cpp REQUIRED)
+find_package(rclcpp REQUIRED)
+foreach(package rcl_interfaces lifecycle_msgs nav_msgs sensor_msgs)
+  find_package(${package} REQUIRED)
+  list(APPEND ros_libraries ${${package}_TARGETS})
+endforeach()
 
-add_executable(param_ui
-  src/main.cpp src/main_window.cpp src/param.cpp src/param_row.cpp src/path_edit.cpp src/ssh.cpp src/builder.cpp src/yaml_store.cpp
-  src/build_dialog.cpp src/demo_data.cpp
-  ui/main_window.ui ui/build_settings.ui resources/resources.qrc)
-target_link_libraries(param_ui PRIVATE Qt6::Widgets yaml-cpp::yaml-cpp)
+add_library(param_ui_core STATIC
+  src/main_window.cpp src/param.cpp src/param_row.cpp src/path_edit.cpp src/ssh.cpp src/builder.cpp src/yaml_store.cpp
+  src/ros_client.cpp src/build_dialog.cpp src/save_dialog.cpp src/preferences.cpp
+  ui/main_window.ui ui/build_settings.ui)
+target_link_libraries(param_ui_core PUBLIC Qt6::Widgets yaml-cpp::yaml-cpp rclcpp::rclcpp ${ros_libraries})
+add_executable(param_ui src/main.cpp resources/resources.qrc)
+target_link_libraries(param_ui PRIVATE param_ui_core)
 install(TARGETS param_ui DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -33,6 +40,11 @@ if(BUILD_TESTING)
   foreach(case readsRosTypes namesNodes keepsEverythingElse sequences refusesWhatItCannotKeep realFiles loadAndSave)
     add_test(NAME yaml_${case} COMMAND test_yaml_store ${case})
   endforeach()
+  add_executable(test_window test/test_window.cpp resources/resources.qrc)
+  target_link_libraries(test_window PRIVATE param_ui_core Qt6::Test)
+  add_test(NAME test_window COMMAND test_window)
+  set_tests_properties(test_window PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;ROS_DOMAIN_ID=97;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;ROS_STATIC_PEERS=")
   add_executable(test_builder test/test_builder.cpp src/builder.cpp src/ssh.cpp)
   target_link_libraries(test_builder PRIVATE Qt6::Core Qt6::Test)
   # One process per case, so that ctest -j runs the colcon builds side by side.

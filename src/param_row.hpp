@@ -14,7 +14,7 @@ public:
   // baseline: the value undo goes back to.
   ParamRow(const Param & param, const QVariant & baseline, QWidget * parent = nullptr);
   const Param & param() const { return param_; }
-  bool changed() const { return param_.value != baseline_; }
+  bool changed() const { return !sameValue(param_.value, baseline_); }
   void setValue(const QVariant & value);  // as if the user entered it
   void showValue(const QVariant & value);  // it changed elsewhere; not while the user drags the slider
   void showYaml(const QVariant & value);

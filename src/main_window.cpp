@@ -1,27 +1,51 @@
 #include "main_window.hpp"
 
 #include <QButtonGroup>
+#include <QCloseEvent>
 #include <QDir>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QProcess>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <algorithm>
 
 #include "build_dialog.hpp"
-#include "demo_data.hpp"
 #include "path_edit.hpp"
+#include "preferences.hpp"
+#include "save_dialog.hpp"
 #include "ssh.hpp"
 #include "ui_main_window.h"
 
 namespace {
-constexpr int kRealRobotDomain = 8;
 constexpr int kRecentRepos = 8;
+enum PresetAction { kUse, kSave, kDelete };
 
 QString groupOf(const QString & name) { return name.section('.', 0, -2); }
+
+QString count(qsizetype n, const char * what) { return QString("%1 %2%3").arg(n).arg(what, n == 1 ? "" : "s"); }
+
+void restyle(QWidget * w)
+{
+  w->style()->unpolish(w);
+  w->style()->polish(w);
+}
 }  // namespace
+
+Param * MainWindow::Model::find(const QString & name)
+{
+  auto it = std::find_if(params.begin(), params.end(), [&](const auto & p) { return p.name == name; });
+  return it == params.end() ? nullptr : &*it;
+}
+
+bool MainWindow::Model::changed(const Param & p) const
+{
+  const auto it = baseline.find(p.name);
+  return it != baseline.end() && !sameValue(it->second, p.value);
+}
 
 MainWindow::MainWindow(QWidget * parent)
 : QMainWindow(parent), ui_(new Ui::MainWindow), domain_(qEnvironmentVariableIntValue("ROS_DOMAIN_ID"))
@@ -32,15 +56,26 @@ MainWindow::MainWindow(QWidget * parent)
   auto * mode = new QButtonGroup(this);
   mode->addButton(ui_->runtimeButton);
   mode->addButton(ui_->yamlButton);
+  connect(ui_->runtimeButton, &QPushButton::toggled, this, [this] {
+    updateTopBar();
+    fillTree();
+    showNode();
+  });
   auto * filter = new QButtonGroup(this);
   for (auto * b : {ui_->allButton, ui_->favoriteButton, ui_->changedButton}) {
     filter->addButton(b);
     connect(b, &QPushButton::toggled, this, &MainWindow::applyFilter);
   }
   connect(ui_->searchEdit, &QLineEdit::textChanged, this, &MainWindow::applyFilter);
-  connect(ui_->revertAllButton, &QPushButton::clicked, this, [this] { for (auto * r : rows_) r->revert(); });
-  ui_->domainLabel->setText(tr("Domain %1").arg(domain_));
-  connect(ui_->runtimeButton, &QPushButton::toggled, this, &MainWindow::updateTopBar);
+  connect(ui_->nodeTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem * item) {
+    if (!item || item->data(0, Qt::UserRole).toString().isEmpty()) return;
+    (live() ? liveKey_ : yamlKey_) = item->data(0, Qt::UserRole).toString();
+    showNode();
+  });
+  connect(ui_->revertAllButton, &QPushButton::clicked, this, &MainWindow::revertAll);
+  connect(ui_->saveButton, &QPushButton::clicked, this, &MainWindow::save);
+  connect(ui_->presetBox, &QComboBox::activated, this, &MainWindow::usePreset);
+
   repoEdit_ = new PathEdit;
   repoEdit_->setAccessibleName(tr("YAML repo"));
   repoEdit_->setPlaceholderText(tr("Path or host:path"));
@@ -53,45 +88,514 @@ MainWindow::MainWindow(QWidget * parent)
       start.isEmpty() ? QDir::homePath() : start);
     if (!dir.isEmpty()) setRepo(dir);
   });
-  connect(ui_->repoBox, &QComboBox::activated, this, [this] { setRepo(ui_->repoBox->currentData().toString()); });
+  connect(ui_->repoBox, &QComboBox::activated, this, [this](int i) { setRepo(ui_->repoBox->itemData(i).toString()); });
   connect(ui_->sshButton, &QPushButton::clicked, this, &MainWindow::openSsh);
+
+  connect(&ros_, &RosClient::nodesChanged, this, &MainWindow::takeNodes);
+  connect(&ros_, &RosClient::statusChanged, this, &MainWindow::showStatus);
+  connect(&ros_, &RosClient::parameterChanged, this, [this](const QString & node, const QString & name, const QVariant & value) {
+    const auto it = live_.find(node);
+    Param * p = it == live_.end() ? nullptr : it->second.find(name);
+    if (!p) return;
+    p->value = value;
+    if (auto * r = live() ? row(node, name) : nullptr) r->showValue(value);
+    updateChanges();
+  });
   setupBuild();
   setRepo({});
+  showStatus({});
   updateTopBar();
-  fillTree();
-  showParams(demoParams());
+  showNode();
 }
 
 MainWindow::~MainWindow() = default;
 
-ParamRow * MainWindow::row(const QString & name) const
+bool MainWindow::live() const { return ui_->runtimeButton->isChecked(); }
+
+MainWindow::Model * MainWindow::current()
 {
-  auto it = std::find_if(rows_.begin(), rows_.end(), [&](auto * r) { return r->param().name == name; });
-  return it == rows_.end() ? nullptr : *it;
+  const auto it = models().find(live() ? liveKey_ : yamlKey_);
+  return it == models().end() ? nullptr : &it->second;
 }
 
-QString MainWindow::repo() const { return ui_->repoBox->currentData().toString(); }
+QString MainWindow::repo() const { return ui_->repoBox->itemData(0).toString(); }
 
-// Puts dir first in the recent list and selects it; an empty dir only loads the list.
+// Unsaved YAML edits exist only here; live values are already in the nodes.
+bool MainWindow::mayDropEdits()
+{
+  qsizetype n = 0;
+  for (const auto & [key, m] : yaml_) n += std::count_if(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return m.changed(p); });
+  return n == 0 || QMessageBox::question(this, windowTitle(), tr("Drop %1 not saved to YAML?").arg(count(n, "change")),
+    QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Discard;
+}
+
+void MainWindow::closeEvent(QCloseEvent * event) { event->setAccepted(mayDropEdits()); }
+
+// Puts dir first in the recent list and uses it; an empty dir only loads the list.
 void MainWindow::setRepo(const QString & dir)
 {
   QSettings settings("param_ui", "param_ui");
   QStringList recent = settings.value("recentRepos").toStringList();
-  if (!dir.isEmpty()) {
+  if (!dir.isEmpty() && mayDropEdits()) {
+    yaml_.clear();
     recent.removeAll(dir);
     recent.prepend(dir);
     settings.setValue("recentRepos", recent.mid(0, kRecentRepos));
   }
-  QSignalBlocker block(ui_->repoBox);
-  ui_->repoBox->clear();
-  recent.removeIf([](const QString & r) { return !RemotePath::parse(r) && !QDir(r).exists(); });
-  recent = recent.mid(0, kRecentRepos);
-  for (const auto & r : recent) ui_->repoBox->addItem(PathEdit::shorten(r), r);
-  ui_->repoBox->setCurrentIndex(recent.isEmpty() ? -1 : 0);
-  repoEdit_->setHistory(recent);
+  {
+    QSignalBlocker block(ui_->repoBox);
+    ui_->repoBox->clear();
+    recent.removeIf([](const QString & r) { return !RemotePath::parse(r) && !QDir(r).exists(); });
+    recent = recent.mid(0, kRecentRepos);
+    for (const auto & r : recent) ui_->repoBox->addItem(PathEdit::shorten(r), r);
+    ui_->repoBox->setCurrentIndex(recent.isEmpty() ? -1 : 0);
+    repoEdit_->setHistory(recent);
+  }
   ui_->sshButton->setVisible(RemotePath::parse(repo()).has_value());
   ui_->repoBox->setToolTip(repo());
+  fillPresets();
+  loadYaml();
   rescan();
+}
+
+void MainWindow::loadYaml()
+{
+  if (!repo().isEmpty()) store_.load(repo(), [this](const YamlRepo & r) { takeYaml(r); });
+}
+
+void MainWindow::takeYaml(const YamlRepo & loaded)
+{
+  if (!loaded.error.isEmpty()) {
+    ui_->buildStatus->setText(loaded.error);
+    return;
+  }
+  yamlNodes_ = loaded.nodes;
+  Models old;
+  std::swap(old, yaml_);
+  for (const auto & n : loaded.nodes) {
+    const QString key = n.file + "\n" + n.node;
+    Model m;
+    m.node = n.node;
+    m.package = n.package;
+    m.file = n.file;
+    m.loaded = true;
+    m.params = n.params;
+    for (auto & p : m.params) {
+      loadPreferences(m.node, p);
+      m.baseline[p.name] = p.yaml;
+      m.files[p.name] = n.file;
+      // An edit that is not in the file yet stays.
+      const auto before = old.find(key);
+      const Param * was = before == old.end() ? nullptr : before->second.find(p.name);
+      if (was && before->second.changed(*was)) p.value = was->value;
+    }
+    yaml_[key] = std::move(m);
+  }
+  for (auto & [key, m] : live_) joinYaml(m);
+  if (!loaded.warnings.isEmpty()) {
+    ui_->logView->appendPlainText(tr("Not readable as YAML, left out:\n") + loaded.warnings.join('\n'));
+    ui_->logButton->setText(tr("Log •"));
+  }
+  fillTree();
+  showNode(true);
+}
+
+void MainWindow::joinYaml(Model & m)
+{
+  QString package;
+  m.files.clear();
+  for (auto & p : m.params) p.yaml = {};
+  for (const auto & y : yamlNodes_) {
+    if (y.node != m.node) continue;
+    if (package.isEmpty()) package = y.package;
+    for (const auto & from : y.params) {
+      Param * p = m.find(from.name);
+      if (!p || m.files.count(p->name) || from.readOnly) continue;
+      p->yaml = from.value;
+      m.files[p->name] = y.file;
+      if (p->note.isEmpty()) p->note = from.note;
+    }
+  }
+  if (!package.isEmpty()) m.package = package;
+}
+
+void MainWindow::takeNodes(const std::vector<LiveNode> & nodes)
+{
+  std::map<QString, bool> before;
+  for (auto & [key, m] : live_) before[key] = std::exchange(m.present, false);
+  for (const auto & n : nodes) {
+    Model & m = live_[n.name];
+    m.node = n.name;
+    m.remote = n.remote;
+    m.present = true;
+    m.package = n.package;
+    if (!before[n.name]) {  // new, or back after a restart, perhaps with other values
+      m.loaded = false;
+      m.error.clear();
+    }
+    joinYaml(m);
+  }
+  updateTopBar();
+  if (live()) {
+    fillTree();
+    showNode();
+  }
+  loadNextNode();
+}
+
+// One node after the other, the selected one first: a Pi on Wi-Fi should not get all questions at once.
+void MainWindow::loadNextNode()
+{
+  Model * next = nullptr;
+  for (auto & [key, m] : live_) {
+    if (m.loading) return;
+    if (m.present && !m.loaded && m.error.isEmpty() && (!next || key == liveKey_)) next = &m;
+  }
+  if (!next) return;
+  next->loading = true;
+  ros_.load(next->node, [this, key = next->node](const std::vector<Param> & params, const QString & error) {
+    Model & m = live_[key];
+    m.loading = false;
+    m.error = error;
+    if (error.isEmpty()) {
+      m.loaded = true;
+      m.params = params;
+      for (auto & p : m.params) {
+        loadPreferences(m.node, p);
+        m.baseline.emplace(p.name, p.value);  // the first value seen stays the one to go back to
+      }
+      joinYaml(m);
+      fillTree();
+    }
+    if (live() && key == liveKey_) showNode();
+    updateChanges();
+    loadNextNode();
+  });
+}
+
+void MainWindow::showStatus(const RobotStatus & s)
+{
+  status_ = s;
+  const auto nodes = std::count_if(live_.begin(), live_.end(), [](const auto & m) { return m.second.present; });
+  ui_->linkStatus->setText(nodes ? "● " + count(nodes, "node") : tr("○ No nodes"));
+  ui_->batteryStatus->setText(s.battery ? QString("%1 V").arg(*s.battery, 0, 'f', 1) : QString());
+  ui_->speedStatus->setText(s.speed ? QString("%1 m/s").arg(*s.speed, 0, 'f', 2) : QString());
+  ui_->scanStatus->setText(s.scan ? QString("%1 %2 Hz").arg(s.scanTopic).arg(*s.scan, 0, 'f', 0) : QString());
+  ui_->navStatus->setText(s.nav.isEmpty() ? QString() : "Nav2 " + s.nav);
+  ui_->errorStatus->setText(s.errors ? count(s.errors, "error") : QString());
+  ui_->errorStatus->setToolTip(s.lastError);
+  for (auto * l : {ui_->linkStatus, ui_->batteryStatus, ui_->speedStatus, ui_->scanStatus, ui_->navStatus, ui_->errorStatus})
+    l->setVisible(live() && !l->text().isEmpty());
+}
+
+void MainWindow::updateTopBar()
+{
+  ui_->domainLabel->setText(RosClient::thisMachineOnly() ? tr("Domain %1, this PC only").arg(domain_) : tr("Domain %1").arg(domain_));
+  ui_->domainLabel->setVisible(live());
+  const bool real = live() && std::any_of(live_.begin(), live_.end(), [](const auto & m) { return m.second.present && m.second.remote; });
+  ui_->realLabel->setVisible(real);
+  if (ui_->topBar->property("real").toBool() != real) {
+    ui_->topBar->setProperty("real", real);
+    restyle(ui_->topBar);
+    for (auto * w : ui_->topBar->findChildren<QWidget *>()) restyle(w);
+  }
+  showStatus(status_);
+}
+
+void MainWindow::fillTree()
+{
+  QSignalBlocker block(ui_->nodeTree);
+  const int scroll = ui_->nodeTree->verticalScrollBar()->value();
+  QStringList closed;
+  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i)
+    if (!ui_->nodeTree->topLevelItem(i)->isExpanded()) closed << ui_->nodeTree->topLevelItem(i)->text(0);
+  ui_->nodeTree->clear();
+
+  std::map<std::pair<bool, QString>, std::vector<std::pair<QString, const Model *>>> packages;  // unknown ones last
+  std::map<QString, int> uses;
+  for (const auto & [key, m] : models()) {
+    if (!m.present) continue;
+    packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
+    ++uses[m.node];
+  }
+  QString & selected = live() ? liveKey_ : yamlKey_;
+  if (!models().count(selected) && !packages.empty()) selected = packages.begin()->second.front().first;
+  for (const auto & [package, nodes] : packages) {
+    auto * top = new QTreeWidgetItem(ui_->nodeTree, {package.first ? tr("Unknown package") : package.second});
+    top->setFlags(Qt::ItemIsEnabled);
+    for (const auto & [key, m] : nodes) {
+      QString name = m->node.startsWith('/') ? m->node.mid(1) : m->node;
+      if (uses[m->node] > 1) name += "  (" + m->file.section('/', -1) + ")";
+      auto * item = new QTreeWidgetItem(top, {name});
+      item->setData(0, Qt::UserRole, key);
+      item->setData(0, Qt::UserRole + 1, name);
+      item->setToolTip(0, m->file.isEmpty() ? m->node : m->file);
+      if (key == selected) ui_->nodeTree->setCurrentItem(item);
+    }
+    top->setExpanded(!closed.contains(top->text(0)));
+  }
+  ui_->nodeTree->verticalScrollBar()->setValue(scroll);
+  applyFilter();
+  updateChanges();
+}
+
+// Builds the rows of the selected node, unless they are there already.
+void MainWindow::showNode(bool again)
+{
+  Model * m = current();
+  const QString key = live() ? liveKey_ : yamlKey_;
+  const QString state = QString("%1|%2|%3|%4|%5").arg(live()).arg(key, m ? m->error : "").arg(m && m->loaded).arg(m && m->present);
+  if (state == shownState_ && !again) return;
+  const int scroll = key == shownKey_ ? ui_->scrollArea->verticalScrollBar()->value() : 0;
+  shownState_ = state;
+  shownKey_ = key;
+  rows_.clear();
+  groups_.clear();
+  while (auto * item = ui_->rowLayout->takeAt(0)) {
+    if (item->widget()) {
+      item->widget()->hide();
+      item->widget()->deleteLater();  // may be the row whose signal brought us here
+    }
+    delete item;
+  }
+
+  QString message;
+  if (!m && live()) message = RosClient::thisMachineOnly() ?
+    tr("No nodes on domain %1. ROS_AUTOMATIC_DISCOVERY_RANGE is LOCALHOST and ROS_STATIC_PEERS is empty,\nso only this PC is searched, not a robot.").arg(domain_) :
+    tr("No nodes on domain %1.").arg(domain_);
+  else if (!m) message = repo().isEmpty() ? tr("Choose a repo above.") : tr("No YAML files found in this repo.");
+  else if (!m->error.isEmpty()) message = m->error;
+  else if (!m->loaded) message = tr("Loading…");
+  else if (!m->present) message = tr("This node is gone.");
+  ui_->nodeTitle->setText(!m ? QString() : m->node.startsWith('/') ? m->node.mid(1) : m->node);
+  ui_->nodePath->setText(!m ? QString() : m->file.isEmpty() ? m->package : m->file);
+  if (!message.isEmpty()) {
+    auto * l = new QLabel(message);
+    l->setProperty("role", "muted");
+    ui_->rowLayout->addWidget(l);
+  }
+
+  if (m && m->loaded && m->present) {
+    // The node's own parameters first, then one section per prefix (plugin).
+    std::vector<QString> order{""};
+    for (const auto & p : m->params)
+      if (std::find(order.begin(), order.end(), groupOf(p.name)) == order.end()) order.push_back(groupOf(p.name));
+    for (const auto & g : order) {
+      if (!g.isEmpty()) {
+        auto * head = new QLabel(g);
+        head->setProperty("role", "group");
+        ui_->rowLayout->addWidget(head);
+        groups_.push_back({head, g});
+      }
+      for (const auto & p : m->params) {
+        if (groupOf(p.name) != g) continue;
+        auto * r = new ParamRow(p, m->baseline[p.name]);
+        connect(r, &ParamRow::edited, this, [this, key](const QString & name, const QVariant & v) { edit(key, name, v); });
+        connect(r, &ParamRow::choicesRequested, this, &MainWindow::askChoices);
+        connect(r, &ParamRow::preferencesChanged, this, [this, r](const QString & name) {
+          Param * p = current() ? current()->find(name) : nullptr;
+          if (!p) return;
+          p->favorite = r->param().favorite;
+          p->range = r->param().range;
+          savePreferences(current()->node, *p);
+        });
+        ui_->rowLayout->addWidget(r);
+        rows_.push_back(r);
+      }
+    }
+  }
+  ui_->rowLayout->addStretch();
+  applyFilter();
+  updateChanges();
+  QMetaObject::invokeMethod(this, [this, scroll] { ui_->scrollArea->verticalScrollBar()->setValue(scroll); }, Qt::QueuedConnection);
+}
+
+void MainWindow::applyFilter()
+{
+  const QString find = ui_->searchEdit->text().trimmed();
+  for (auto * r : rows_) {
+    const auto & p = r->param();
+    const bool differs = r->changed() || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
+    const bool pass = ui_->allButton->isChecked() || (ui_->favoriteButton->isChecked() && p.favorite) || (ui_->changedButton->isChecked() && differs);
+    r->setVisible(pass && p.name.contains(find, Qt::CaseInsensitive));
+  }
+  for (auto & [head, name] : groups_)
+    head->setVisible(std::any_of(rows_.begin(), rows_.end(), [&, g = name](auto * r) {
+      return !r->isHidden() && groupOf(r->param().name) == g;
+    }));
+  // The search covers every node: those without a match leave the list.
+  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i) {
+    auto * top = ui_->nodeTree->topLevelItem(i);
+    bool any = false;
+    for (int j = 0; j < top->childCount(); ++j) {
+      const auto it = models().find(top->child(j)->data(0, Qt::UserRole).toString());
+      const bool match = find.isEmpty() || (it != models().end() && (it->second.node.contains(find, Qt::CaseInsensitive) ||
+        std::any_of(it->second.params.begin(), it->second.params.end(), [&](const auto & p) { return p.name.contains(find, Qt::CaseInsensitive); })));
+      top->child(j)->setHidden(!match);
+      any |= match;
+    }
+    top->setHidden(!any);
+  }
+}
+
+void MainWindow::updateChanges()
+{
+  qsizetype all = 0, here = 0, unsaved = 0;
+  std::map<QString, qsizetype> byKey;
+  for (const auto & [key, m] : models())
+    for (const auto & p : m.params) {
+      const bool differs = p.yaml.isValid() && !p.readOnly && !sameValue(p.yaml, p.value);
+      unsaved += differs;
+      if (m.changed(p)) ++all, ++byKey[key];
+      if (key == shownKey_ && (m.changed(p) || (p.yaml.isValid() && !sameValue(p.yaml, p.value)))) ++here;
+    }
+  ui_->changesLabel->setText(all ? count(all, "change") : tr("No changes"));
+  ui_->changedButton->setText(here ? tr("Changed %1").arg(here) : tr("Changed"));
+  ui_->revertAllButton->setEnabled(all);
+  ui_->saveButton->setEnabled(unsaved);
+  for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i)
+    for (int j = 0; j < ui_->nodeTree->topLevelItem(i)->childCount(); ++j) {
+      auto * item = ui_->nodeTree->topLevelItem(i)->child(j);
+      const auto n = byKey[item->data(0, Qt::UserRole).toString()];
+      item->setText(0, item->data(0, Qt::UserRole + 1).toString() + (n ? QString("  • %1").arg(n) : QString()));
+    }
+}
+
+ParamRow * MainWindow::row(const QString & key, const QString & name) const
+{
+  if (key != shownKey_) return nullptr;
+  auto it = std::find_if(rows_.begin(), rows_.end(), [&](auto * r) { return r->param().name == name; });
+  return it == rows_.end() ? nullptr : *it;
+}
+
+void MainWindow::edit(const QString & key, const QString & name, const QVariant & value)
+{
+  const auto it = models().find(key);
+  Param * p = it == models().end() ? nullptr : it->second.find(name);
+  if (!p) return;
+  const QVariant old = p->value;
+  p->value = value;
+  updateChanges();
+  if (!live()) return;
+  ros_.set(key, *p, value, [=, this](const QString & error) {
+    if (error.isEmpty()) return;
+    Param * p = live_[key].find(name);
+    if (p && sameValue(p->value, value)) p->value = old;
+    if (auto * r = live() ? row(key, name) : nullptr) {
+      if (p) r->showValue(p->value);
+      r->showError(error);
+    } else {
+      ui_->buildStatus->setText(name + ": " + error);
+    }
+    updateChanges();
+  });
+}
+
+void MainWindow::apply(const QString & key, const QString & name, const QVariant & value)
+{
+  if (auto * r = row(key, name)) r->setValue(value);
+  else edit(key, name, value);
+}
+
+void MainWindow::revertAll()
+{
+  std::vector<std::tuple<QString, QString, QVariant>> back;
+  for (const auto & [key, m] : models())
+    for (const auto & p : m.params)
+      if (m.changed(p) && m.present) back.push_back({key, p.name, m.baseline.at(p.name)});
+  for (const auto & [key, name, value] : back) apply(key, name, value);
+}
+
+void MainWindow::askChoices(const QString & name)
+{
+  Param * p = current() ? current()->find(name) : nullptr;
+  if (!p) return;
+  bool ok = false;
+  const QString text = QInputDialog::getText(this, tr("Choices"), tr("Values to choose from for %1, separated by commas.\nEmpty: a text field again.").arg(name),
+    QLineEdit::Normal, p->choices.join(", "), &ok);
+  if (!ok) return;
+  p->choices.clear();
+  for (const auto & v : fromText(text, Param::Type::StringArray).toList()) p->choices << v.toString();
+  savePreferences(current()->node, *p);
+  showNode(true);
+}
+
+void MainWindow::save()
+{
+  std::vector<SaveDialog::Item> items;
+  for (const auto & [key, m] : models())
+    for (const auto & p : m.params) {
+      if (!p.yaml.isValid() || p.readOnly || sameValue(p.yaml, p.value)) continue;
+      // Values that differ for another reason (a launch file set them) are offered, not ticked.
+      items.push_back({{m.files.at(p.name), m.node, p.name, p.value}, p.yaml, m.changed(p)});
+    }
+  SaveDialog dialog(items, this);
+  if (dialog.exec() != QDialog::Accepted) return;
+  ui_->saveButton->setEnabled(false);
+  ui_->buildStatus->setText(tr("Saving…"));
+  store_.save(repo(), dialog.chosen(), [this](const QStringList & errors) {
+    if (!errors.isEmpty()) QMessageBox::warning(this, tr("Not saved"), errors.join('\n'));
+    loadYaml();
+    rescan();
+  });
+}
+
+void MainWindow::fillPresets()
+{
+  auto * box = ui_->presetBox;
+  QSignalBlocker block(box);
+  box->clear();
+  const QStringList names = presetNames(repo());
+  for (const auto & n : names) box->addItem(n, kUse);
+  if (!names.isEmpty()) box->insertSeparator(box->count());
+  box->addItem(tr("Save as preset…"), kSave);
+  if (!names.isEmpty()) box->addItem(tr("Delete preset…"), kDelete);
+  box->setPlaceholderText(tr("None"));
+  box->setCurrentIndex(-1);
+}
+
+void MainWindow::usePreset(int index)
+{
+  const int action = ui_->presetBox->itemData(index).toInt();
+  const QString name = ui_->presetBox->itemText(index);
+  if (action != kUse) fillPresets();
+  bool ok = false;
+  if (action == kSave) {
+    std::vector<PresetValue> values;
+    for (const auto & [key, m] : models())
+      for (const auto & p : m.params)
+        if (!p.readOnly && (p.favorite || m.changed(p))) values.push_back({m.node, p.name, p.type, p.value});
+    if (values.empty()) {
+      QMessageBox::information(this, tr("Preset"), tr("A preset holds the favorites and the changed values. There are none yet."));
+      return;
+    }
+    const QString as = QInputDialog::getText(this, tr("Save as preset"), tr("Name for these %1:").arg(count(qsizetype(values.size()), "value")), QLineEdit::Normal, {}, &ok).trimmed();
+    if (!ok || as.isEmpty()) return;
+    savePreset(repo(), as, values);
+    return fillPresets();
+  }
+  if (action == kDelete) {
+    const QString which = QInputDialog::getItem(this, tr("Delete preset"), tr("Preset:"), presetNames(repo()), 0, false, &ok);
+    if (ok) deletePreset(repo(), which);
+    return fillPresets();
+  }
+
+  std::vector<std::tuple<QString, QString, QVariant>> todo;
+  int missing = 0;
+  bool remote = false;
+  for (const auto & v : loadPreset(repo(), name)) {
+    auto it = std::find_if(models().begin(), models().end(), [&](auto & m) { return m.second.node == v.node && m.second.present && m.second.find(v.param); });
+    if (it == models().end()) { ++missing; continue; }
+    const Param * p = it->second.find(v.param);
+    if (p->readOnly || p->type != v.type) { ++missing; continue; }
+    if (sameValue(p->value, v.value)) continue;
+    remote |= it->second.remote;
+    todo.push_back({it->first, v.param, v.value});
+  }
+  if (remote && QMessageBox::question(this, tr("Preset"), tr("Set %1 on the robot now?").arg(count(qsizetype(todo.size()), "value"))) != QMessageBox::Yes)
+    return fillPresets();
+  for (const auto & [key, param, value] : todo) apply(key, param, value);
+  ui_->buildStatus->setText(tr("%1: %2 set").arg(name, count(qsizetype(todo.size()), "value")) + (missing ? tr(", %1 not found").arg(missing) : QString()));
 }
 
 // A terminal on the machine the repo is on, already in the repo.
@@ -173,87 +677,4 @@ void MainWindow::buildOrCancel()
     ui_->logView->setPlainText("$ " + script + "\n");
     builder_.build(repo(), script);
   });
-}
-
-void MainWindow::updateTopBar()
-{
-  const bool live = ui_->runtimeButton->isChecked();
-  for (QWidget * w : std::initializer_list<QWidget *>{ui_->domainLabel, ui_->linkStatus,
-      ui_->batteryStatus, ui_->speedStatus, ui_->scanStatus, ui_->navStatus, ui_->errorStatus})
-    w->setVisible(live);
-  const bool real = live && domain_ == kRealRobotDomain;
-  ui_->realLabel->setVisible(real);
-  ui_->topBar->setProperty("real", real);
-  auto widgets = ui_->topBar->findChildren<QWidget *>();
-  widgets << ui_->topBar;
-  for (auto * w : widgets) {
-    w->style()->unpolish(w);
-    w->style()->polish(w);
-  }
-}
-
-void MainWindow::fillTree()
-{
-  const std::vector<std::pair<QString, QStringList>> packages = {
-    {"waffle_navigation", {"amcl", "bt_navigator", "controller_server", "local_costmap", "global_costmap",
-        "planner_server", "velocity_smoother", "collision_monitor"}},
-    {"waffle_bringup", {"controller_manager", "diff_drive_controller", "arm_controller", "gripper_controller"}},
-    {"camera_ros", {"camera"}},
-    {tr("Unknown package"), {"rviz2"}}};
-  for (const auto & [package, nodes] : packages) {
-    auto * top = new QTreeWidgetItem(ui_->nodeTree, {package});
-    for (const auto & n : nodes) {
-      auto * item = new QTreeWidgetItem(top, {n});
-      if (n == "controller_server") ui_->nodeTree->setCurrentItem(item);
-    }
-    top->setExpanded(true);
-  }
-}
-
-void MainWindow::showParams(const std::vector<Param> & params)
-{
-  // Node's own parameters first, then one section per prefix (plugin).
-  std::vector<QString> order{""};
-  for (const auto & p : params)
-    if (std::find(order.begin(), order.end(), groupOf(p.name)) == order.end()) order.push_back(groupOf(p.name));
-  for (const auto & g : order) {
-    if (!g.isEmpty()) {
-      auto * head = new QLabel(g);
-      head->setProperty("role", "group");
-      ui_->rowLayout->addWidget(head);
-      groups_.push_back({head, g});
-    }
-    for (const auto & p : params) {
-      if (groupOf(p.name) != g) continue;
-      auto * r = new ParamRow(p, p.value);
-      connect(r, &ParamRow::edited, this, &MainWindow::updateChanges);
-      ui_->rowLayout->addWidget(r);
-      rows_.push_back(r);
-    }
-  }
-  ui_->rowLayout->addStretch();
-  updateChanges();
-}
-
-void MainWindow::applyFilter()
-{
-  const QString find = ui_->searchEdit->text().trimmed();
-  for (auto * r : rows_) {
-    const bool pass = ui_->allButton->isChecked() || (ui_->favoriteButton->isChecked() && r->param().favorite) ||
-      (ui_->changedButton->isChecked() && r->changed());
-    r->setVisible(pass && r->param().name.contains(find, Qt::CaseInsensitive));
-  }
-  for (auto & [head, name] : groups_)
-    head->setVisible(std::any_of(rows_.begin(), rows_.end(), [&, g = name](auto * r) {
-      return !r->isHidden() && groupOf(r->param().name) == g;
-    }));
-}
-
-void MainWindow::updateChanges()
-{
-  const auto n = std::count_if(rows_.begin(), rows_.end(), [](auto * r) { return r->changed(); });
-  ui_->changesLabel->setText(n ? tr("%n change(s)", nullptr, int(n)).replace("(s)", n == 1 ? "" : "s") : tr("No changes"));
-  ui_->changedButton->setText(n ? tr("Changed %1").arg(n) : tr("Changed"));
-  ui_->revertAllButton->setEnabled(n);
-  ui_->saveButton->setEnabled(n);
 }
