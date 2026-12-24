@@ -12,6 +12,7 @@
 #include <QScrollBar>
 #include <QLineEdit>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
@@ -30,6 +31,7 @@
 #include "../src/echo.hpp"
 #include "../src/interfaces.hpp"
 #include "../src/main_window.hpp"
+#include "../src/tree_text.hpp"
 
 // The whole window against a real ROS node on a domain of its own.
 class TestWindow : public QObject {
@@ -340,6 +342,11 @@ private slots:
     list->setCurrentRow(int(names().indexOf("/battery_state")));
     QString page = text->toPlainText();
     QVERIFY(page.contains("/controller") && page.contains("voltage") && page.contains("nanosec"));  // down to the stamp in the header
+    // A line from each field inside another to the one it is in: header has stamp and frame_id, stamp has two.
+    const auto branches = static_cast<TreeText *>(text)->branches();
+    QCOMPARE(branches.size(), 4u);
+    QCOMPARE(branches[0][0], branches[3][0]);  // stamp and frame_id hang from header
+    QVERIFY(branches[1][0].x() > branches[0][0].x() && branches[3][1].y() > branches[2][1].y());
     const QString to = qEnvironmentVariable("PARAM_UI_SHOTS");
     if (!to.isEmpty()) text->window()->grab().save(to + "/explore.png");
 
@@ -631,6 +638,50 @@ private slots:
     child<QPushButton>("runtimeButton")->click();
     QTRY_VERIFY(row("rate"));
     QCOMPARE(row("FollowPath.gain")->param().yaml.toDouble(), 0.75);
+  }
+
+  void saysHowTheBuildGoes()
+  {
+    // Stands in for colcon: two lines a real one prints, and the copy into install.
+    const QString ws = dir_.path() + "/repo/ws/", bin = dir_.path() + "/bin";
+    QVERIFY(QDir().mkpath(bin) && QDir().mkpath(ws + "install/my_nav/share/my_nav/config"));
+    for (const auto & [name, text] : {std::pair<QString, QString>{ws + "install/.colcon_install_layout", "isolated\n"},
+        {ws + "install/my_nav/share/my_nav/config/p.yaml", "old\n"},
+        {bin + "/colcon", "#!/bin/sh\necho 'Starting >>> my_nav'; sleep 2; [ -e fail ] && exit 1; cp src/nav/config/p.yaml install/my_nav/share/my_nav/config/; echo 'Finished <<< my_nav'\n"}}) {
+      QFile f(name);
+      QVERIFY(f.open(QIODevice::WriteOnly) && f.write(text.toUtf8()) > 0 && f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+    const QByteArray path = qgetenv("PATH");
+    qputenv("PATH", bin.toLocal8Bit() + ":" + path);
+    auto * status = child<QLabel>("buildStatus");
+    auto * bar = child<QProgressBar>("buildBar");
+    auto state = [&] { return status->property("state").toString(); };
+    showMode("yamlButton", "speed");
+    QFile fail(ws + "fail");
+    QVERIFY(fail.open(QIODevice::WriteOnly));
+    child<QPushButton>("buildButton")->click();
+    QVERIFY(bar->isVisible());
+    QTRY_VERIFY(status->text().startsWith("Building 0/1, 1 s"));
+    shot("building");
+    QTRY_COMPARE(state(), "failed");
+    QVERIFY(status->text().startsWith("Build failed after") && !bar->isVisible());
+    QVERIFY(fail.remove());
+    child<QPushButton>("buildButton")->click();
+    QTRY_COMPARE(state(), "ok");
+    QVERIFY(status->text().startsWith("✓ Built 1 package in ") && !bar->isVisible());
+    shot("built");
+    child<QPushButton>("buildButton")->click();  // again, with nothing to do
+    QTRY_COMPARE(status->text(), "✓ No build needed: install has the same YAML");
+    const QVariant speed = row("speed")->param().value;
+    row("speed")->setValue(0.9);
+    child<QPushButton>("buildButton")->click();
+    QTRY_COMPARE(status->text(), "1 change not saved: Save to YAML first. ✓ No build needed: install has the same YAML");
+    QCOMPARE(state(), "warning");
+    shot("unsaved");
+    row("speed")->setValue(speed);
+    child<QPushButton>("logButton")->setChecked(false);
+    qputenv("PATH", path);
+    showMode("runtimeButton", "rate");
   }
 
   void readsTheRepoOnceSshAnswers()

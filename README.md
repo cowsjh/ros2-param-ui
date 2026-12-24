@@ -14,7 +14,7 @@ ROS 2 파라미터를 슬라이더·토글·드롭다운으로 바꾸는 Qt6 데
 - **비교**: Preset 목록의 `Compare…`. 실행 값, YAML, 마지막 commit, preset 중 둘을 골라 다른 값만 본다.
 - **로봇 상태**: Repo가 `host:경로`이면 disk, 온도(마우스를 올리면 CPU, 메모리)를 10초마다 ssh로 읽는다. disk 90 %, 80 °C부터 빨갛게 표시한다.
 - **Preset**: `Default`는 마지막 git 커밋의 yaml 값이다(launch 파일이 정한 값은 시작 값). 즐겨찾기와 바꾼 값을 묶어 따로 저장할 수 있다.
-- **Build**: `src`와 install의 yaml이 다른 패키지만 `colcon build`한다. install의 파일은 직접 고치지 않는다.
+- **Build**: `src`와 install의 yaml이 다른 패키지만 `colcon build`한다. install의 파일은 직접 고치지 않는다. 진행 중에는 아래에 초록 bar와 경과 시간이, 끝나면 결과가 색으로 나온다. 할 것이 없으면 `No build needed`라고 알린다.
 
 ## 실행
 

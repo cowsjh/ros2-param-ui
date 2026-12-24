@@ -1,4 +1,5 @@
 #pragma once
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -98,6 +99,9 @@ private:
   void rescan();
   void showScan(const BuildScan & scan);
   void buildOrCancel();
+  void showBuild(const QString & text, const char * state = "");  // state: ok, warning, failed
+  void showProgress();
+  QString unsaved() const;  // a remark when edits are not in the files
 
   std::unique_ptr<Ui::MainWindow> ui_;
   const int domain_;
@@ -121,4 +125,6 @@ private:
   YamlStore store_;
   Builder builder_;
   BuildScan scan_;
+  QElapsedTimer building_;
+  qsizetype toBuild_ = 0;
 };

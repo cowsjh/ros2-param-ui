@@ -13,7 +13,6 @@
 #include <QScrollBar>
 #include <QSet>
 #include <QSplitter>
-#include <QTextBrowser>
 #include <QTime>
 #include <QTimer>
 
@@ -21,6 +20,7 @@
 #include "path_delegate.hpp"
 #include "plot.hpp"
 #include "send_dialog.hpp"
+#include "tree_text.hpp"
 
 namespace {
 const QStringList kKinds{"topic", "node", "service", "action", "package", "tf"};
@@ -60,7 +60,6 @@ struct Received {
 void fieldRows(const std::vector<Field> & fields, int depth, QStringList & rows, const Received * live, const QString & prefix = {})
 {
   for (const auto & f : fields) {
-    const QString indent = QString("&nbsp;").repeated(depth * 5);
     if (f.constant) continue;
     const QString path = prefix + f.name;
     QString name = esc(f.name), value = f.value.isEmpty() ? QString() : dim(QObject::tr("default ") + f.value);
@@ -69,7 +68,7 @@ void fieldRows(const std::vector<Field> & fields, int depth, QStringList & rows,
       if (const auto it = live->values.find(path); it != live->values.end())
         value = "<span style='color:#b5f53d'>" + esc(it->second.text(live->full.contains(path) ? FieldValue::kKept : kShortArray)) + "</span>";
     }
-    rows << row({indent + name, f.of.isEmpty() ? dim(f.type) : a("type", f.of, f.type), value, dim(f.comment)});
+    rows << row({TreeText::indent(depth) + name, f.of.isEmpty() ? dim(f.type) : a("type", f.of, f.type), value, dim(f.comment)});
     if (f.of.isEmpty() || depth >= kMaxDepth) continue;
     auto inner = loadInterface(f.of);
     if (f.of == "builtin_interfaces/msg/Time" || f.of == "builtin_interfaces/msg/Duration")  // everyone knows these two
@@ -116,7 +115,7 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   backButton_ = new QPushButton(tr("Back"));
   backButton_->setObjectName("explorerBack");
   backButton_->setShortcut(QKeySequence::Back);
-  text_ = new QTextBrowser;
+  text_ = new TreeText;
   text_->setObjectName("explorerText");
   text_->setOpenLinks(false);
   text_->document()->setDefaultStyleSheet("a { color: #6db3f7; text-decoration: none; } h2 { font-size: 20px; } h3 { font-size: 14px; }");
@@ -391,7 +390,7 @@ QString Explorer::transformPage(const QString & frame) const
       state = t.fixed ? dim(tr("static")) : t.age > 2 ? red(tr("no update for %1 s").arg(t.age, 0, 'f', 0)) : dim(tr("%1 Hz").arg(t.hz, 0, 'f', 1));
     }
     const QString link = a("tf", name);
-    rows << row({QString("&nbsp;").repeated(depth * 5) + (name == frame ? "<b>" + link + "</b>" : link), state});
+    rows << row({TreeText::indent(depth) + (name == frame ? "<b>" + link + "</b>" : link), state});
     for (const auto & c : children[name]) add(c, depth + 1);
   };
   for (const auto & r : roots) add(r, 0);

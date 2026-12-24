@@ -256,7 +256,7 @@ void MainWindow::loadYaml()
 void MainWindow::takeYaml(const YamlRepo & loaded)
 {
   if (!loaded.error.isEmpty()) {
-    ui_->buildStatus->setText(loaded.error);
+    showBuild(loaded.error, "failed");
     if (loaded.unreachable) retry_->start();
     return;
   }
@@ -424,6 +424,7 @@ void MainWindow::updateTopBar()
   for (QWidget * w : std::initializer_list<QWidget *>{ui_->domainLabel, ui_->exploreButton, ui_->nodeStatus, ui_->setButton}) w->setVisible(live());
   for (QWidget * w : std::initializer_list<QWidget *>{ui_->repoBox, ui_->browseButton, ui_->buildStatus, ui_->saveRunningButton, ui_->saveButton,
       ui_->buildButton, ui_->logButton, ui_->settingsButton}) w->setVisible(!live());
+  ui_->buildBar->setVisible(!live() && building_.isValid());
   ui_->logView->setVisible(!live() && ui_->logButton->isChecked());
   const bool real = live() && std::any_of(live_.begin(), live_.end(), [](const auto & m) { return m.second.present && m.second.remote; });
   if (ui_->topBar->property("real").toBool() != real) {
@@ -679,9 +680,9 @@ void MainWindow::setParams()
 
 void MainWindow::say(const QString & text)
 {
-  auto * label = live() ? ui_->nodeStatus : ui_->buildStatus;
-  label->setText(text);
-  label->setToolTip(text);
+  if (!live()) return showBuild(text);
+  ui_->nodeStatus->setText(text);
+  ui_->nodeStatus->setToolTip(text);
 }
 
 void MainWindow::apply(const QString & key, const QString & name, const QVariant & value)
@@ -729,7 +730,7 @@ void MainWindow::save(const Models & models)
   SaveDialog dialog(PathEdit::shorten(repo()), items, this);
   if (dialog.exec() != QDialog::Accepted) return;
   ui_->saveButton->setEnabled(false);
-  ui_->buildStatus->setText(tr("Saving…"));
+  showBuild(tr("Saving…"));
   store_.save(repo(), dialog.chosen(), [this](const QStringList & errors) {
     if (!errors.isEmpty()) QMessageBox::warning(this, tr("Not saved"), errors.join('\n'));
     loadYaml();
@@ -1051,24 +1052,58 @@ void MainWindow::setupBuild()
     ui_->logView->insertPlainText(text);
     ui_->logView->ensureCursorVisible();
   });
+  auto * clock = new QTimer(this);
+  connect(clock, &QTimer::timeout, this, &MainWindow::showProgress);
+  clock->start(500);
   connect(&builder_, &Builder::finished, this, [this](bool ok, bool cancelled) {
+    const QString took = tr("%1 s").arg(building_.elapsed() / 1000);
+    building_.invalidate();
+    ui_->buildBar->hide();
     ui_->repoBox->setEnabled(true);
     ui_->browseButton->setEnabled(true);
     ui_->settingsButton->setEnabled(true);
     ui_->buildButton->setText(tr("Build"));
-    if (!ok) return ui_->buildStatus->setText(cancelled ? tr("Build cancelled") : tr("Build failed, see the log"));
-    builder_.scan(repo(), [this](const BuildScan & scan) {
+    if (cancelled) return showBuild(tr("Build cancelled"), "warning");
+    if (!ok) return showBuild(tr("Build failed after %1, see the log").arg(took), "failed");
+    builder_.scan(repo(), [this, took, n = toBuild_](const BuildScan & scan) {
       showScan(scan);
       if (scan.error.isEmpty() && scan.stalePackages().isEmpty())
-        ui_->buildStatus->setText(tr("Built. Restart the nodes to load the new values"));
+        showBuild(unsaved() + tr("✓ Built %1 in %2. Restart the nodes").arg(count(n, "package"), took), unsaved().isEmpty() ? "ok" : "warning");
     });
   });
+}
+
+void MainWindow::showBuild(const QString & text, const char * state)
+{
+  ui_->buildStatus->setText(text);
+  ui_->buildStatus->setToolTip(text);
+  if (ui_->buildStatus->property("state").toString() == state) return;
+  ui_->buildStatus->setProperty("state", state);
+  restyle(ui_->buildStatus);
+}
+
+// colcon tells when a package is done, not how far it is: with one package the bar only moves.
+void MainWindow::showProgress()
+{
+  if (!builder_.running()) return;
+  const auto done = ui_->logView->toPlainText().count("Finished <<<");
+  ui_->buildBar->setRange(0, toBuild_ > 1 ? int(toBuild_) : 0);
+  ui_->buildBar->setValue(int(done));
+  showBuild(tr("Building %1/%2, %3 s").arg(done).arg(toBuild_).arg(building_.elapsed() / 1000));
+  ui_->buildStatus->setToolTip(scan_.stalePackages().join(", "));
+}
+
+QString MainWindow::unsaved() const
+{
+  qsizetype n = 0;
+  for (const auto & [key, m] : yaml_) n += std::count_if(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return m.edited(p); });
+  return n ? tr("%1 not saved: Save to YAML first. ").arg(count(n, "change")) : QString();
 }
 
 void MainWindow::rescan()
 {
   scan_ = {};
-  ui_->buildStatus->clear();
+  showBuild({});
   ui_->buildButton->setEnabled(!repo().isEmpty());
   ui_->settingsButton->setEnabled(!repo().isEmpty());
   if (!repo().isEmpty()) builder_.scan(repo(), [this](const BuildScan & scan) { showScan(scan); });
@@ -1084,8 +1119,7 @@ void MainWindow::showScan(const BuildScan & scan)
   else if (!stale.isEmpty()) text = tr("To build: %1").arg(stale.join(", "));
   else if (scan.linked()) text = tr("YAML is linked into install: no build needed");
   else text = tr("Build is up to date");
-  ui_->buildStatus->setText(text);
-  ui_->buildStatus->setToolTip(text);
+  showBuild(text, scan.error.isEmpty() ? "" : "failed");
   ui_->buildButton->setText(stale.isEmpty() ? tr("Build") : tr("Build %1").arg(stale.size()));
 }
 
@@ -1094,18 +1128,31 @@ void MainWindow::buildOrCancel()
 {
   if (builder_.running()) return builder_.cancel();
   ui_->buildButton->setEnabled(false);
+  showBuild(tr("Looking for changed YAML…"));
+  building_.start();
+  ui_->buildBar->setRange(0, 0);
+  ui_->buildBar->show();
   builder_.scan(repo(), [this](const BuildScan & scan) {
     ui_->buildButton->setEnabled(true);
     showScan(scan);
     const QString script = scan.error.isEmpty() ? Builder::buildScript(scan, loadBuildSettings(repo())) : QString();
-    if (script.isEmpty()) return;
+    if (script.isEmpty()) {
+      building_.invalidate();
+      ui_->buildBar->hide();
+      if (scan.error.isEmpty() && !scan.workspaces.empty())
+        showBuild(unsaved() + (scan.linked() ? tr("✓ No build needed: YAML is linked into install") : tr("✓ No build needed: install has the same YAML")),
+          unsaved().isEmpty() ? "ok" : "warning");
+      return;
+    }
     ui_->repoBox->setEnabled(false);  // the result belongs to this repo
     ui_->browseButton->setEnabled(false);
     ui_->settingsButton->setEnabled(false);
     ui_->buildButton->setText(tr("Cancel"));
-    ui_->buildStatus->setText(tr("Building %1").arg(scan.stalePackages().join(", ")));
+    toBuild_ = scan.stalePackages().size();
+    building_.start();
     ui_->logButton->setChecked(true);
     ui_->logView->setPlainText("$ " + script + "\n");
     builder_.build(repo(), script);
+    showProgress();
   });
 }

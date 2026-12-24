@@ -100,3 +100,8 @@ QListWidget::item:hover { background: #262c33; }
 SaveDialog QPushButton:default { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
 QPushButton#navRestart:enabled, QPushButton#sendButton:enabled { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
 #topBar[real="true"] QLabel#machineStatus[alert="true"] { color: #ffffff; }
+#buildBar { background: #14171b; border: none; min-height: 6px; max-height: 6px; }
+#buildBar::chunk { background: #99eb00; }
+#buildStatus[state="ok"] { color: #99eb00; }
+#buildStatus[state="warning"] { color: #f0b454; }
+#buildStatus[state="failed"] { color: #ff8f8f; }

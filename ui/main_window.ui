@@ -428,6 +428,16 @@
      </widget>
     </item>
     <item>
+     <widget class="QProgressBar" name="buildBar">
+      <property name="visible">
+       <bool>false</bool>
+      </property>
+      <property name="textVisible">
+       <bool>false</bool>
+      </property>
+     </widget>
+    </item>
+    <item>
      <widget class="QFrame" name="bottomBar">
       <layout class="QHBoxLayout" name="bottomLayout">
        <property name="spacing">
