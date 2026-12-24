@@ -40,6 +40,7 @@ private:
     bool remote = false, present = true, loading = false, loaded = false;
     bool stale = false;  // loaded, but it has declared more since
     QString error;
+    QByteArray id, startId;  // of the running node, and of the one the start values are from
     std::vector<Param> params;
     std::map<QString, QVariant> source;  // what the node or the file has now
     std::map<QString, QVariant> baseline;  // the start: first seen live, or the file's value
@@ -89,6 +90,7 @@ private:
   void apply(const QString & key, const QString & name, const QVariant & value);  // edit, through its row if shown
   ParamRow * row(const QString & key, const QString & name) const;  // null when another node is shown
   void askChoices(const QString & name);
+  void keepPreferences(const QString & node, const Param & p);  // favorite, range and choices
   void revertAll();
   void setParams();  // sends the edits to the nodes
   void save(const Models & models);  // edits of the files, or values of the running nodes
@@ -114,9 +116,13 @@ private:
   QString repo_;
   PathEdit * repoEdit_;
   Models live_, yaml_;
-  QString preset_;
-  std::map<std::pair<QString, QString>, QVariant> presetValues_;  // by node and parameter
-  std::set<std::pair<QString, QString>> presetEdits_;  // differ from the preset
+  struct PresetInUse {
+    QString name;  // empty: none
+    std::map<std::pair<QString, QString>, QVariant> values;  // by node and parameter
+    std::set<std::pair<QString, QString>> edits;  // differ from the preset
+  };
+  PresetInUse livePreset_, yamlPreset_;  // each mode has its own
+  PresetInUse & preset() { return live() ? livePreset_ : yamlPreset_; }
   QString liveKey_, yamlKey_;  // selected node of each mode
   std::vector<YamlNode> yamlNodes_;
   std::map<QString, bool> open_;  // list groups the user opened or closed

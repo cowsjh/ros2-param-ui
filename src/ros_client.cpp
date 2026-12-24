@@ -187,7 +187,8 @@ struct RosClient::Impl {
   QTimer poll;
   std::map<std::string, rclcpp::ClientBase::SharedPtr> clients;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> fixed;
-  std::map<std::string, rclcpp::SubscriptionBase::SharedPtr> found;  // message type -> subscription
+  struct Followed { std::string topic; rclcpp::SubscriptionBase::SharedPtr from; };
+  std::map<std::string, Followed> found;  // by message type
   std::vector<LiveNode> nodes;
   QMap<QString, QString> packages;
   RobotStatus status;
@@ -237,20 +238,24 @@ struct RosClient::Impl {
     ready->start(50);
   }
 
-  // The first topic of a type, the usual name if there is one.
+  // The first topic of a type, the usual name if there is one. lost: nobody publishes it any more.
   template<typename Message>
   void follow(const std::map<std::string, std::vector<std::string>> & topics, const std::string & type, const std::string & usual,
-    std::function<void(const Message &, const std::string & topic)> got)
+    std::function<void(const Message &, const std::string & topic)> got, std::function<void()> lost)
   {
-    if (found.count(type)) return;
+    if (const auto it = found.find(type); it != found.end()) {
+      if (node->count_publishers(it->second.topic)) return;
+      found.erase(it);
+      lost();
+    }
     std::string topic;
     for (const auto & [name, types] : topics) {
-      if (std::find(types.begin(), types.end(), type) == types.end()) continue;
+      if (std::find(types.begin(), types.end(), type) == types.end() || !node->count_publishers(name)) continue;
       if (name == usual || topic.empty()) topic = name;
     }
     if (topic.empty()) return;
-    found[type] = node->create_subscription<Message>(topic, rclcpp::SensorDataQoS().keep_last(1),
-      [got, topic](const typename Message::ConstSharedPtr m) { got(*m, topic); });
+    found[type] = {topic, node->create_subscription<Message>(topic, rclcpp::SensorDataQoS().keep_last(1),
+      [got, topic](const typename Message::ConstSharedPtr m) { got(*m, topic); })};
   }
 
   void look();
@@ -562,14 +567,14 @@ void RosClient::Impl::look()
 
   follow<sensor_msgs::msg::BatteryState>(topics, "sensor_msgs/msg/BatteryState", "/battery_state", [this](const auto & m, const auto &) {
     gui([this, v = double(m.voltage)] { status.battery = v; });
-  });
+  }, [this] { status.battery.reset(); });
   follow<nav_msgs::msg::Odometry>(topics, "nav_msgs/msg/Odometry", "/odom", [this](const auto & m, const auto &) {
     gui([this, v = std::hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)] { status.speed = v; });
-  });
+  }, [this] { status.speed.reset(); });
   follow<sensor_msgs::msg::LaserScan>(topics, "sensor_msgs/msg/LaserScan", "/scan", [this](const auto &, const auto & topic) {
     scans.add();
     gui([this, topic] { status.scanTopic = QString::fromStdString(topic); });
-  });
+  }, [this] { status.scanTopic.clear(), status.scan.reset(); });
   if (!status.scanTopic.isEmpty()) status.scan = scans.hz();
 
   const std::string nav = "/bt_navigator/get_state";
@@ -586,11 +591,14 @@ void RosClient::Impl::lookNodes(const std::map<std::string, std::vector<std::str
   // Fast DDS puts a machine id into bytes 2-3 of every endpoint id, so a node elsewhere can be told from one here.
   const bool fast = std::string(rmw_get_implementation_identifier()).find("fastrtps") != std::string::npos;
   std::map<std::string, std::array<uint8_t, 2>> machine;
-  if (fast)
-    for (const auto & e : node->get_publishers_info_by_topic("/parameter_events")) {
-      const std::string ns = e.node_namespace() == "/" ? "" : e.node_namespace();
-      machine[ns + "/" + e.node_name()] = {e.endpoint_gid()[2], e.endpoint_gid()[3]};
-    }
+  std::map<std::string, QByteArray> ids;
+  for (const auto & e : node->get_publishers_info_by_topic("/parameter_events")) {
+    const auto & gid = e.endpoint_gid();
+    const std::string name = (e.node_namespace() == "/" ? "" : e.node_namespace()) + "/" + e.node_name();
+    const QByteArray id(reinterpret_cast<const char *>(gid.data()), qsizetype(gid.size()));
+    if (QByteArray & known = ids[name]; known.isEmpty() || id < known) known = id;  // of two with one name always the same
+    if (fast) machine[name] = {gid[2], gid[3]};
+  }
   const auto own = machine.find(node->get_fully_qualified_name());
 
   const std::string suffix = "/list_parameters";
@@ -605,13 +613,14 @@ void RosClient::Impl::lookNodes(const std::map<std::string, std::vector<std::str
     if (last.empty() || last[0] == '_' || last.rfind("param_ui_", 0) == 0 || last.rfind("launch_ros_", 0) == 0) continue;
     LiveNode n;
     n.name = QString::fromStdString(full);
+    if (const auto id = ids.find(full); id != ids.end()) n.id = id->second;
     const auto m = machine.find(full);
     n.remote = fast ? own != machine.end() && m != machine.end() && m->second != own->second : !thisMachineOnly();
     if (!n.remote) n.package = packages.value(QString::fromStdString(last));
     unknown |= !n.remote && n.package.isEmpty();
     now.push_back(n);
   }
-  auto equal = [](const LiveNode & a, const LiveNode & b) { return a.name == b.name && a.package == b.package && a.remote == b.remote; };
+  auto equal = [](const LiveNode & a, const LiveNode & b) { return a.name == b.name && a.package == b.package && a.remote == b.remote && a.id == b.id; };
   if (std::equal(now.begin(), now.end(), nodes.begin(), nodes.end(), equal)) return;
   if (unknown) {
     packages = localPackages();

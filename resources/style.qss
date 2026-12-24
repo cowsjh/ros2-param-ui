@@ -51,7 +51,7 @@ QToolButton[role="icon"]:hover, QToolButton[role="icon"]:focus { border-color: #
 QToolButton#undo { color: #f0b454; }
 QToolButton[role="icon"]:checked { color: #f0b454; }
 
-QSlider:horizontal { min-height: 18px; }
+QSlider:horizontal { min-height: 18px; min-width: 60px; }
 QSlider::groove:horizontal { height: 4px; background: #38404a; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #4a9ff0; border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: #e8edf2; }

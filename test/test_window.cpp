@@ -11,6 +11,7 @@
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QToolButton>
 #include <QLineEdit>
 #include <QProcess>
 #include <QProgressBar>
@@ -24,6 +25,7 @@
 #include <QTreeWidget>
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/serialization.hpp>
 #include <sensor_msgs/msg/battery_state.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
@@ -32,6 +34,7 @@
 #include "../src/echo.hpp"
 #include "../src/interfaces.hpp"
 #include "../src/main_window.hpp"
+#include "../src/preferences.hpp"
 #include "../src/tree_text.hpp"
 
 // The whole window against a real ROS node on a domain of its own.
@@ -64,7 +67,9 @@ class TestWindow : public QObject {
   void shot(const char * name)
   {
     const QString to = qEnvironmentVariable("PARAM_UI_SHOTS");
-    if (!to.isEmpty()) window_->grab().save(to + "/" + name + ".png");
+    if (to.isEmpty()) return;
+    QTest::qWait(100);  // the layout follows the last change
+    window_->grab().save(to + "/" + name + ".png");
   }
 
 private slots:
@@ -283,9 +288,33 @@ private slots:
     send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
 
+    // The preset in use, its edits and Update belong to one mode; a favorite to both.
+    choose("slow, wet");
+    row("FollowPath.gain")->setValue(0.45);
+    QCOMPARE(box->currentText(), "slow, wet (edited)");
+    auto star = [this] { row("speed")->findChild<QToolButton *>()->click(); };
+    star();
+    child<QPushButton>("yamlButton")->click();
+    QTRY_VERIFY(!row("rate"));
+    QVERIFY(!box->currentText().startsWith("slow, wet"));
+    QCOMPARE(box->findText("Update slow, wet"), -1);
+    QVERIFY(row("speed")->param().favorite);
+    child<QPushButton>("runtimeButton")->click();
+    QTRY_VERIFY(row("rate"));
+    QCOMPARE(box->currentText(), "slow, wet (edited)");
+    star();
+    auto top = [this] {
+      for (auto * e : row("FollowPath.gain")->findChildren<QLineEdit *>()) if (e->accessibleName().endsWith("slider maximum")) return e;
+      return static_cast<QLineEdit *>(nullptr);
+    };
+    top()->setText("3");
+    emit top()->editingFinished();
+    choose("Default");
     // In YAML mode it brings the committed value back as an edit to save.
     child<QPushButton>("yamlButton")->click();
     QTRY_VERIFY(!row("rate"));
+    QVERIFY(!row("speed")->param().favorite);
+    QCOMPARE(top()->text(), "3");
     QCOMPARE(row("speed")->param().value.toDouble(), 1.5);
     QCOMPARE(box->currentIndex(), -1);
     choose("Default");
@@ -319,6 +348,19 @@ private slots:
     QCOMPARE(child<QLabel>("buildStatus")->text(), "slow, wet updated: 2 values");
     child<QPushButton>("revertAllButton")->click();
     QCOMPARE(box->currentIndex(), -1);
+    choose("slow, wet");
+    // Two files have the node: a preset takes each value once.
+    star();
+    QTimer::singleShot(300, this, [] {
+      auto * dialog = qobject_cast<QInputDialog *>(qApp->activeModalWidget());
+      dialog->setTextValue("both");
+      dialog->accept();
+    });
+    choose("Save as preset…");
+    int speeds = 0;
+    for (const auto & v : loadPreset(dir_.path() + "/repo", "both")) if (v.param == "speed" && v.value.toDouble() == 0.6) ++speeds; else if (v.param == "speed") speeds = -9;
+    QCOMPARE(speeds, 1);
+    star();
     choose("slow, wet");
     QCOMPARE(row("speed")->param().value.toDouble(), 0.6);
     QCOMPARE(row("FollowPath.gain")->param().value.toDouble(), 0.8);
@@ -458,6 +500,72 @@ private slots:
     executor_->remove_node(bare);
     bare.reset();
     QTRY_VERIFY(!listed("bare"));
+  }
+
+  void aRestartedNodeStartsAfresh()
+  {
+    auto * tree = child<QTreeWidget>("nodeTree");
+    auto listed = [&] { return !tree->findItems("again", Qt::MatchStartsWith | Qt::MatchRecursive).isEmpty(); };
+    auto start = [this](int value) {
+      auto n = std::make_shared<rclcpp::Node>("again");
+      n->declare_parameter("value", value);
+      executor_->add_node(n);
+      return n;
+    };
+    const QString before = child<QLabel>("changesLabel")->text();
+    auto n = start(1);
+    QTRY_VERIFY(listed());
+    tree->setCurrentItem(tree->findItems("again", Qt::MatchStartsWith | Qt::MatchRecursive).first());
+    QTRY_VERIFY(row("value"));
+    n->set_parameter(rclcpp::Parameter("value", 5));
+    QTRY_VERIFY(row("value")->changed());
+    executor_->remove_node(n);
+    n.reset();
+    QTRY_VERIFY(!listed());
+    QCOMPARE(child<QLabel>("changesLabel")->text(), before);  // nothing of a node that has gone can be reverted
+    n = start(2);  // as after a new value in its YAML
+    QTRY_VERIFY(row("value"));
+    QCOMPARE(row("value")->param().value.toInt(), 2);
+    QVERIFY(!row("value")->changed());
+    executor_->remove_node(n);
+    n.reset();
+    QTRY_VERIFY(!listed());
+  }
+
+  // Such as one that is busy while it is configured.
+  void asksASilentNodeAgain()
+  {
+    auto n = std::make_shared<rclcpp::Node>("busy");
+    n->declare_parameter("slowly", 1);
+    auto * tree = child<QTreeWidget>("nodeTree");
+    auto items = [&] { return tree->findItems("busy", Qt::MatchStartsWith | Qt::MatchRecursive); };
+    QTRY_VERIFY(!items().isEmpty());
+    tree->setCurrentItem(items().first());
+    auto silent = [this] {
+      const auto all = window_->findChildren<QLabel *>();
+      return std::any_of(all.begin(), all.end(), [](auto * l) { return l->text() == "/busy does not answer"; });
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(silent(), 12000);
+    executor_->add_node(n);
+    QTRY_VERIFY_WITH_TIMEOUT(row("slowly"), 12000);
+    executor_->remove_node(n);
+    n.reset();
+    QTRY_VERIFY(items().isEmpty());
+    tree->setCurrentItem(tree->findItems("controller", Qt::MatchStartsWith | Qt::MatchRecursive).first());
+    QTRY_VERIFY(row("speed"));
+  }
+
+  void forgetsWhatIsNoLongerSent()
+  {
+    auto n = std::make_shared<rclcpp::Node>("base");
+    auto odom = n->create_publisher<nav_msgs::msg::Odometry>("/odom", 1);
+    auto * speed = child<QLabel>("speedStatus");
+    nav_msgs::msg::Odometry m;
+    m.twist.twist.linear.x = 0.3;
+    QTRY_VERIFY((odom->publish(m), speed->text() == "0.30 m/s"));
+    odom.reset();
+    n.reset();
+    QTRY_VERIFY(speed->text().isEmpty());
   }
 
   void readsEveryKindOfField()
@@ -641,6 +749,7 @@ private slots:
     row("baud")->setValue(qlonglong(115200));
     send();
     QTRY_COMPARE(lidar->get_parameter("baud").as_int(), 115200);
+    QTRY_VERIFY(!child<QPushButton>("setButton")->isEnabled());  // the window knows it too
     QTimer::singleShot(300, this, [] {
       auto * dialog = qApp->activeModalWidget();
       auto * list = dialog->findChild<QListWidget *>();

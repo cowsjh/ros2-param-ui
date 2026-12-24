@@ -42,6 +42,7 @@
 namespace {
 constexpr int kRecentRepos = 8;
 constexpr int kLoadsAtOnce = 3;
+constexpr int kAskAgainMs = 5000;
 // What an item of the list holds: a node its key and name, a group its id and its file or folder in the repo.
 constexpr int kKeyRole = Qt::UserRole, kNameRole = Qt::UserRole + 1, kGroupRole = Qt::UserRole + 3, kFileRole = Qt::UserRole + 4;
 constexpr int kMachineMs = 10000;
@@ -261,7 +262,7 @@ void MainWindow::showRepo(const QString & text)
   }
   ui_->sshButton->setVisible(RemotePath::parse(repo()).has_value());
   ui_->repoBox->setToolTip(repo());
-  holdPreset({});
+  livePreset_ = yamlPreset_ = {};
   fillPresets();
   loadYaml();
   rescan();
@@ -362,7 +363,9 @@ void MainWindow::takeNodes(const std::vector<LiveNode> & nodes)
     m.remote = n.remote;
     m.present = true;
     m.package = n.package;
-    if (!before[n.name]) {  // new, or back after a restart, perhaps with other values
+    const bool restarted = !n.id.isEmpty() && !m.id.isEmpty() && n.id != m.id;
+    if (!n.id.isEmpty()) m.id = n.id;
+    if (!before[n.name] || restarted) {  // perhaps with other values
       m.loaded = false;
       m.error.clear();
     }
@@ -383,17 +386,26 @@ void MainWindow::loadNextNode()
   int busy = 0;
   for (auto & [key, m] : live_) {
     busy += m.loading;
-    if (!m.loading && m.present && (!m.loaded || m.stale) && m.error.isEmpty() && (!next || key == liveKey_)) next = &m;
+    if (!m.loading && m.present && (m.stale || (!m.loaded && m.error.isEmpty())) && (!next || key == liveKey_)) next = &m;
   }
   if (!next || busy >= kLoadsAtOnce) return;
   next->loading = true;
   next->stale = false;
-  ros_.load(next->node, [this, key = next->node](const std::vector<Param> & params, const QString & error) {
+  ros_.load(next->node, [this, key = next->node, id = next->id](const std::vector<Param> & params, const QString & error) {
     Model & m = live_[key];
     m.loading = false;
+    if (!id.isEmpty() && id != m.id) return loadNextNode();  // the answer of the node before the restart
     m.error = error;
+    if (!error.isEmpty())  // it may only have been busy
+      QTimer::singleShot(kAskAgainMs, this, [this, key] {
+        live_[key].stale = true;
+        loadNextNode();
+      });
     if (error.isEmpty()) {
       m.loaded = true;
+      // A new process has new start values. One that was only out of reach keeps them.
+      if (!m.startId.isEmpty() && m.startId != m.id) m.baseline.clear();
+      m.startId = m.id;
       Model old;
       std::swap(old.params, m.params);
       std::swap(old.source, m.source);
@@ -568,7 +580,7 @@ void MainWindow::showNode(bool again)
           if (!p) return;
           p->favorite = r->param().favorite;
           p->range = r->param().range;
-          savePreferences(current()->node, *p);
+          keepPreferences(current()->node, *p);
         });
         ui_->rowLayout->addWidget(r);
         rows_.push_back(r);
@@ -647,7 +659,7 @@ void MainWindow::updateChanges()
   std::map<QString, qsizetype> byKey;
   for (const auto & [key, m] : models())
     for (const auto & p : m.params) {
-      const bool edited = m.present && m.edited(p), changed = edited || m.changed(p);
+      const bool edited = m.present && m.edited(p), changed = edited || (m.present && m.changed(p));
       edits += edited;
       if (changed) ++all, ++byKey[key];
       if (key == shownKey_ && (changed || (p.yaml.isValid() && !sameValue(p.yaml, p.value)))) ++here;
@@ -685,11 +697,11 @@ void MainWindow::edit(const QString & key, const QString & name, const QVariant 
   Param * p = it == models().end() ? nullptr : it->second.find(name);
   if (!p) return;
   p->value = value;
-  if (!preset_.isEmpty()) {
+  if (!preset().name.isEmpty() && place(it->second.node, name) == it) {  // not the same node in another file
     const std::pair<QString, QString> id{it->second.node, name};
-    const auto held = presetValues_.find(id);
-    if (sameValue(value, held == presetValues_.end() ? it->second.source.at(name) : held->second)) presetEdits_.erase(id);
-    else presetEdits_.insert(id);
+    const auto held = preset().values.find(id);
+    if (sameValue(value, held == preset().values.end() ? it->second.source.at(name) : held->second)) preset().edits.erase(id);
+    else preset().edits.insert(id);
   }
   ui_->nodeStatus->clear();
   updateChanges();
@@ -777,8 +789,17 @@ void MainWindow::askChoices(const QString & name)
   if (!ok) return;
   p->choices.clear();
   for (const auto & v : fromText(text, Param::Type::StringArray).toList()) p->choices << v.toString();
-  savePreferences(current()->node, *p);
+  keepPreferences(current()->node, *p);
   showNode(true);
+}
+
+void MainWindow::keepPreferences(const QString & node, const Param & p)
+{
+  savePreferences(node, p);
+  // The same node in the other mode, or in another file: else its next change would save the old ones again.
+  for (auto * all : {&live_, &yaml_})
+    for (auto & [_, other] : *all)
+      if (Param * o = other.node == node ? other.find(p.name) : nullptr; o && o != &p) loadPreferences(node, *o);
 }
 
 void MainWindow::save(const Models & models)
@@ -815,7 +836,8 @@ void MainWindow::fillPresets()
     box->addItem(n, kUse);
     box->setItemData(box->count() - 1, n, kNameRole);
   }
-  if (!names.contains(preset_)) holdPreset({});
+  for (auto * p : {&livePreset_, &yamlPreset_})
+    if (!names.contains(p->name)) *p = {};
   box->insertSeparator(box->count());
   box->addItem(tr("Save as preset…"), kSave);
   if (!names.isEmpty()) box->addItem(tr("Delete preset…"), kDelete);
@@ -826,11 +848,9 @@ void MainWindow::fillPresets()
 
 void MainWindow::holdPreset(const QString & name)
 {
-  preset_ = name;
-  presetValues_.clear();
-  presetEdits_.clear();
+  preset() = {name, {}, {}};
   if (!name.isEmpty())
-    for (const auto & v : loadPreset(repo(), name)) presetValues_[{v.node, v.param}] = v.value;
+    for (const auto & v : loadPreset(repo(), name)) preset().values[{v.node, v.param}] = v.value;
 }
 
 // Several files may have the node: the one it runs from, else the one selected, else the first.
@@ -855,11 +875,11 @@ void MainWindow::showPreset()
   for (int i = 0; i < box->count(); ++i) {
     if (box->itemData(i).toInt() != kUse || !box->itemData(i, kNameRole).isValid()) continue;
     const QString name = box->itemData(i, kNameRole).toString();
-    if (name == preset_) at = i;
-    box->setItemText(i, name == preset_ && !presetEdits_.empty() ? tr("%1 (edited)").arg(name) : name);
+    if (name == preset().name) at = i;
+    box->setItemText(i, name == preset().name && !preset().edits.empty() ? tr("%1 (edited)").arg(name) : name);
   }
   if (const int old = box->findData(kUpdate); old >= 0) box->removeItem(old);
-  if (at >= 0 && !presetEdits_.empty()) box->insertItem(box->findData(kSave), tr("Update %1").arg(preset_), kUpdate);
+  if (at >= 0 && !preset().edits.empty()) box->insertItem(box->findData(kSave), tr("Update %1").arg(preset().name), kUpdate);
   if (at < 0) {
     const bool same = std::all_of(models().begin(), models().end(), [](const auto & e) {
       const Model & m = e.second;
@@ -877,8 +897,9 @@ void MainWindow::usePreset(int index)
   if (action != kUse && action != kDefault) showPreset();  // these leave the preset in use as it is
   if (action == kCompare) return compare();
   if (action == kUpdate) {
-    auto values = loadPreset(repo(), preset_);
-    for (const auto & [node, param] : presetEdits_) {
+    const QString used = preset().name;
+    auto values = loadPreset(repo(), used);
+    for (const auto & [node, param] : preset().edits) {
       const auto it = place(node, param);
       if (it == models().end()) continue;
       const Param * p = it->second.find(param);
@@ -887,18 +908,27 @@ void MainWindow::usePreset(int index)
       old->type = p->type;
       old->value = p->value;
     }
-    savePreset(repo(), preset_, values);
-    const auto n = qsizetype(presetEdits_.size());
-    holdPreset(preset_);
+    savePreset(repo(), used, values);
+    const auto n = qsizetype(preset().edits.size());
+    livePreset_ = yamlPreset_ = {};  // the other mode does not have the new values
+    holdPreset(used);
     showPreset();
-    return say(tr("%1 updated: %2").arg(preset_, count(n, "value")));
+    return say(tr("%1 updated: %2").arg(used, count(n, "value")));
   }
   bool ok = false;
   if (action == kSave) {
     std::vector<PresetValue> values;
-    for (const auto & [key, m] : models())
-      for (const auto & p : m.params)
-        if (!p.readOnly && (p.favorite || m.changed(p))) values.push_back({m.node, p.name, p.type, p.value});
+    std::map<std::pair<QString, QString>, std::pair<bool, size_t>> have;  // changed?, where
+    for (auto it = models().begin(); it != models().end(); ++it)
+      for (const auto & p : it->second.params) {
+        const bool changed = it->second.changed(p);
+        if (p.readOnly || !(p.favorite || changed)) continue;
+        // Several files may have the node: a changed value comes first, then the one from the file it runs from.
+        const PresetValue v{it->second.node, p.name, p.type, p.value};
+        const auto [old, added] = have.insert({{v.node, v.param}, {changed, values.size()}});
+        if (added) values.push_back(v);
+        else if (changed > old->second.first || (changed == old->second.first && place(v.node, v.param) == it)) values[old->second.second] = v, old->second.first = changed;
+      }
     if (values.empty()) {
       QMessageBox::information(this, tr("Preset"), tr("A preset holds the favorites and the changed values. There are none yet."));
       return;

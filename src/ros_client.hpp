@@ -13,6 +13,7 @@ struct LiveNode {
   QString name;  // with namespace, "/controller_server"
   QString package;  // of its process; empty when it runs elsewhere
   bool remote = false;  // on another machine
+  QByteArray id;  // another one after a restart; empty when not known yet
 };
 
 struct RobotStatus {
