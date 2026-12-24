@@ -81,6 +81,7 @@ private:
   void fillTree();
   void showNode(bool again = false);
   void applyFilter();
+  bool passes(const Model & model, const Param & p) const;  // All, Favorites or Changed
   void updateChanges();
 
   void edit(const QString & key, const QString & name, const QVariant & value);

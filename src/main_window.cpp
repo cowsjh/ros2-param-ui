@@ -123,7 +123,7 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
   ui_->nodeTree->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(ui_->nodeTree, &QTreeWidget::customContextMenuRequested, this, &MainWindow::showListMenu);
   auto remember = [this](QTreeWidgetItem * item) {
-    if (ui_->searchEdit->text().trimmed().isEmpty()) open_[item->data(0, kGroupRole).toString()] = item->isExpanded();
+    if (ui_->searchEdit->text().trimmed().isEmpty() && ui_->allButton->isChecked()) open_[item->data(0, kGroupRole).toString()] = item->isExpanded();
   };
   connect(ui_->nodeTree, &QTreeWidget::itemExpanded, this, remember);
   connect(ui_->nodeTree, &QTreeWidget::itemCollapsed, this, remember);
@@ -567,6 +567,12 @@ void MainWindow::showNode(bool again)
   QMetaObject::invokeMethod(this, [this, scroll] { ui_->scrollArea->verticalScrollBar()->setValue(scroll); }, Qt::QueuedConnection);
 }
 
+bool MainWindow::passes(const Model & m, const Param & p) const
+{
+  if (ui_->favoriteButton->isChecked()) return p.favorite;
+  return !ui_->changedButton->isChecked() || m.changed(p) || m.edited(p) || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
+}
+
 void MainWindow::applyFilter()
 {
   const QString find = ui_->searchEdit->text().trimmed();
@@ -578,8 +584,8 @@ void MainWindow::applyFilter()
   const bool whole = current() && named(*current()) && std::none_of(rows_.begin(), rows_.end(), [&](auto * r) { return has(r->param()); });
   for (auto * r : rows_) {
     const auto & p = r->param();
-    const bool differs = r->changed() || r->pending() || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
-    const bool pass = ui_->allButton->isChecked() || (ui_->favoriteButton->isChecked() && p.favorite) || (ui_->changedButton->isChecked() && differs);
+    const Param * known = current() ? current()->find(p.name) : nullptr;
+    const bool pass = known && passes(*current(), *known);
     // ROS adds a dozen read-only qos_overrides to every node: only for those who search for them.
     const bool noise = find.isEmpty() && p.name.startsWith("qos_overrides.");
     r->setVisible(pass && !noise && (whole || has(p)));
@@ -588,24 +594,37 @@ void MainWindow::applyFilter()
     head->setVisible(std::any_of(rows_.begin(), rows_.end(), [&, g = name](auto * r) {
       return !r->isHidden() && groupOf(r->param().name) == g;
     }));
-  // The search covers every node: those without a match leave the list, and groups open to show the others.
+  // Search and filter cover every node: those without a match leave the list, and groups open to show the others.
+  const bool all = ui_->allButton->isChecked();
+  QTreeWidgetItem * first = nullptr;
+  bool selected = false;
   QSignalBlocker block(ui_->nodeTree);
   std::function<bool(QTreeWidgetItem *)> show = [&](QTreeWidgetItem * item) {
     bool match = false;
     const QString id = item->data(0, kGroupRole).toString();
     if (id.isEmpty()) {
       const auto it = models().find(item->data(0, kKeyRole).toString());
-      match = find.isEmpty() || (it != models().end() && (named(it->second) ||
-        std::any_of(it->second.params.begin(), it->second.params.end(), has)));
+      if (all && find.isEmpty()) match = true;
+      else if (it != models().end()) {
+        const Model & m = it->second;
+        const bool byName = find.isEmpty() || named(m);
+        match = (all && byName) || std::any_of(m.params.begin(), m.params.end(), [&](const Param & p) { return passes(m, p) && (byName || has(p)); });
+      }
+      if (match && !first) first = item;
+      selected |= match && item == ui_->nodeTree->currentItem();
     } else {
       for (int i = 0; i < item->childCount(); ++i) match |= show(item->child(i));
       const auto open = open_.find(id);
-      item->setExpanded(!find.isEmpty() || (open == open_.end() ? !item->parent() : open->second));  // files start closed
+      item->setExpanded(!find.isEmpty() || !all || (open == open_.end() ? !item->parent() : open->second));  // files start closed
     }
     item->setHidden(!match);
     return match;
   };
   for (int i = 0; i < ui_->nodeTree->topLevelItemCount(); ++i) show(ui_->nodeTree->topLevelItem(i));
+  if (all || selected || !first) return;
+  ui_->nodeTree->setCurrentItem(first);  // the node on the right has nothing to show: go to one that has
+  (live() ? liveKey_ : yamlKey_) = first->data(0, kKeyRole).toString();
+  showNode();
 }
 
 void MainWindow::updateChanges()
@@ -708,6 +727,7 @@ void MainWindow::revertAll()
     }
   const auto & back = edits.empty() ? changes : edits;
   for (const auto & [key, name, value] : back) apply(key, name, value);
+  applyFilter();
 }
 
 void MainWindow::askChoices(const QString & name)
@@ -843,6 +863,7 @@ void MainWindow::usePreset(int index)
         if (m.present && m.edited(p) && !wanted.count({key, p.name})) todo.push_back({key, p.name, m.source.at(p.name)}), ++dropped;
   }
   for (const auto & [key, param, value] : todo) apply(key, param, value);
+  applyFilter();
   {
     QSignalBlocker block(ui_->presetBox);
     ui_->presetBox->setCurrentIndex(index);  // the edits had set it to Custom

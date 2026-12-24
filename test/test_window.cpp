@@ -581,6 +581,22 @@ private slots:
     QVERIFY(!find("p.yaml")->isExpanded());  // as the user left it
     QVERIFY(!find("a.yaml")->isHidden());
 
+    // Changed and Favorites leave only the nodes that have one, and go to the first of them.
+    row("speed")->setValue(0.8);
+    tree->setCurrentItem(find("a.yaml")->child(0));
+    child<QPushButton>("changedButton")->click();
+    QVERIFY(find("a.yaml")->isHidden() && find("z_lidar")->isHidden());
+    QVERIFY(!find("p.yaml")->isHidden() && find("p.yaml")->isExpanded());
+    QCOMPARE(tree->currentItem(), find("p.yaml")->child(0));
+    QVERIFY(row("speed") && !row("FollowPath.gain"));
+    QCOMPARE(row("speed")->param().value.toDouble(), 0.8);
+    shot("changed");
+    child<QPushButton>("favoriteButton")->click();
+    QVERIFY(find("p.yaml")->isHidden());
+    child<QPushButton>("allButton")->click();
+    QVERIFY(!find("a.yaml")->isHidden() && !find("p.yaml")->isExpanded());
+    child<QPushButton>("revertAllButton")->click();
+
     showMode("runtimeButton", "rate");
     QVERIFY(!find("p.yaml"));
   }
