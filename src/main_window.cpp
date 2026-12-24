@@ -68,6 +68,12 @@ bool MainWindow::Model::changed(const Param & p) const
   return it != baseline.end() && !sameValue(it->second, p.value);
 }
 
+bool MainWindow::Model::edited(const Param & p) const
+{
+  const auto it = source.find(p.name);
+  return !p.readOnly && it != source.end() && !sameValue(it->second, p.value);
+}
+
 // The committed YAML value, but not where a launch file had set another one: that one stays.
 QVariant MainWindow::Model::standard(const Param & p) const
 {
@@ -120,18 +126,15 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
   };
   connect(ui_->nodeTree, &QTreeWidget::itemExpanded, this, remember);
   connect(ui_->nodeTree, &QTreeWidget::itemCollapsed, this, remember);
-  (QSettings("param_ui", "param_ui").value("listByFile").toBool() ? ui_->byFileButton : ui_->byNodeButton)->setChecked(true);
-  connect(ui_->byFileButton, &QPushButton::toggled, this, [this](bool on) {
-    QSettings("param_ui", "param_ui").setValue("listByFile", on);
-    fillTree();
-  });
   connect(ui_->nodeTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem * item) {
     if (!item || item->data(0, Qt::UserRole).toString().isEmpty()) return;
     (live() ? liveKey_ : yamlKey_) = item->data(0, Qt::UserRole).toString();
     showNode();
   });
   connect(ui_->revertAllButton, &QPushButton::clicked, this, &MainWindow::revertAll);
-  connect(ui_->saveButton, &QPushButton::clicked, this, &MainWindow::save);
+  connect(ui_->setButton, &QPushButton::clicked, this, &MainWindow::setParams);
+  connect(ui_->saveButton, &QPushButton::clicked, this, [this] { save(yaml_); });
+  connect(ui_->saveRunningButton, &QPushButton::clicked, this, [this] { save(live_); });
   connect(ui_->presetBox, &QComboBox::activated, this, &MainWindow::usePreset);
 
   repoEdit_ = new PathEdit;
@@ -155,8 +158,9 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
     const auto it = live_.find(node);
     Param * p = it == live_.end() ? nullptr : it->second.find(name);
     if (!p) return;
-    p->value = value;
-    if (auto * r = live() ? row(node, name) : nullptr) r->showValue(value);
+    if (!it->second.edited(*p)) p->value = value;  // an edit that is not set yet stays
+    it->second.source[name] = value;
+    if (auto * r = live() ? row(node, name) : nullptr) r->showValue(p->value, value);
     updateChanges();
   });
   auto * settle = new QTimer(this);  // they come in bursts
@@ -194,20 +198,23 @@ MainWindow::Model * MainWindow::current()
   return it == models().end() ? nullptr : &it->second;
 }
 
-// Unsaved YAML edits exist only here; live values are already in the nodes.
-bool MainWindow::mayDropEdits()
+bool MainWindow::mayDrop(const Models & models, const QString & question)
 {
   qsizetype n = 0;
-  for (const auto & [key, m] : yaml_) n += std::count_if(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return m.changed(p); });
-  return n == 0 || QMessageBox::question(this, windowTitle(), tr("Drop %1 not saved to YAML?").arg(count(n, "change")),
+  for (const auto & [key, m] : models)
+    if (m.present) n += std::count_if(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return m.edited(p); });
+  return n == 0 || QMessageBox::question(this, windowTitle(), question.arg(count(n, "change")),
     QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Discard;
 }
 
-void MainWindow::closeEvent(QCloseEvent * event) { event->setAccepted(mayDropEdits()); }
+void MainWindow::closeEvent(QCloseEvent * event)
+{
+  event->setAccepted(mayDrop(live_, tr("Drop %1 not set in the nodes?")) && mayDrop(yaml_, tr("Drop %1 not saved to YAML?")));
+}
 
 void MainWindow::setRepo(const QString & dir)
 {
-  if (mayDropEdits()) {
+  if (mayDrop(yaml_, tr("Drop %1 not saved to YAML?"))) {
     QSettings settings("param_ui", "param_ui");
     QStringList recent = settings.value("recentRepos").toStringList();
     recent.removeAll(dir);
@@ -267,12 +274,12 @@ void MainWindow::takeYaml(const YamlRepo & loaded)
     m.params = n.params;
     for (auto & p : m.params) {
       loadPreferences(m.node, p);
-      m.baseline[p.name] = p.yaml;
+      m.baseline[p.name] = m.source[p.name] = p.yaml;
       m.files[p.name] = {n.file, n.node};
       // An edit that is not in the file yet stays.
       const auto before = old.find(key);
       const Param * was = before == old.end() ? nullptr : before->second.find(p.name);
-      if (was && before->second.changed(*was)) p.value = was->value;
+      if (was && before->second.edited(*was)) p.value = was->value;
     }
     yaml_[key] = std::move(m);
   }
@@ -366,10 +373,16 @@ void MainWindow::loadNextNode()
     m.error = error;
     if (error.isEmpty()) {
       m.loaded = true;
+      Model old;
+      std::swap(old.params, m.params);
+      std::swap(old.source, m.source);
       m.params = params;
       for (auto & p : m.params) {
         loadPreferences(m.node, p);
         m.baseline.emplace(p.name, p.value);  // the first value seen stays the one to go back to
+        m.source[p.name] = p.value;
+        const Param * was = old.find(p.name);
+        if (was && was->type == p.type && !p.readOnly && old.edited(*was)) p.value = was->value;  // not set yet: stays
       }
       joinYaml(m);
       fillTree();
@@ -407,7 +420,11 @@ void MainWindow::showStatus(const RobotStatus & s)
 void MainWindow::updateTopBar()
 {
   ui_->domainLabel->setText(RosClient::thisMachineOnly() ? tr("Domain %1, this PC only").arg(domain_) : tr("Domain %1").arg(domain_));
-  ui_->domainLabel->setVisible(live());
+  // Runtime shows what belongs to the nodes, YAML what belongs to the files.
+  for (QWidget * w : std::initializer_list<QWidget *>{ui_->domainLabel, ui_->exploreButton, ui_->nodeStatus, ui_->setButton}) w->setVisible(live());
+  for (QWidget * w : std::initializer_list<QWidget *>{ui_->repoBox, ui_->browseButton, ui_->buildStatus, ui_->saveRunningButton, ui_->saveButton,
+      ui_->buildButton, ui_->logButton, ui_->settingsButton}) w->setVisible(!live());
+  ui_->logView->setVisible(!live() && ui_->logButton->isChecked());
   const bool real = live() && std::any_of(live_.begin(), live_.end(), [](const auto & m) { return m.second.present && m.second.remote; });
   if (ui_->topBar->property("real").toBool() != real) {
     ui_->topBar->setProperty("real", real);
@@ -421,12 +438,11 @@ void MainWindow::fillTree()
 {
   QSignalBlocker block(ui_->nodeTree);
   const int scroll = ui_->nodeTree->verticalScrollBar()->value();
-  const bool byFile = ui_->byFileButton->isChecked();
   ui_->nodeTree->clear();
 
   std::map<std::pair<bool, QString>, std::vector<std::pair<QString, const Model *>>> packages;  // unknown ones last
   for (const auto & [key, m] : models())
-    if (m.present && !(byFile && !yamlNodes_.empty() && m.yamlFile().isEmpty())) packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
+    if (m.present) packages[{m.package.isEmpty(), m.package}].push_back({key, &m});
   QString & selected = live() ? liveKey_ : yamlKey_;
   if (!models().count(selected) && !packages.empty()) selected = packages.begin()->second.front().first;
 
@@ -440,9 +456,9 @@ void MainWindow::fillTree()
     return item;
   };
   for (const auto & [package, nodes] : packages) {
-    const QString name = !package.first ? package.second : live() ? tr("No YAML in this repo") : tr("Not in a package");
+    const QString name = !package.first ? package.second : live() ? tr("Other nodes") : tr("Not in a package");
     const QString dir = nodes.front().second->packageDir;
-    auto * top = group(ui_->nodeTree, name, dir, name, dir);
+    auto * top = group(ui_->nodeTree, name, live() ? QString() : dir, name, dir);
     std::map<QString, QTreeWidgetItem *> files;
     for (const auto & [key, m] : nodes) {
       const QString file = m->yamlFile();
@@ -450,7 +466,7 @@ void MainWindow::fillTree()
       const QString folder = path.contains('/') ? path.section('/', 0, -2) : QString();
       const bool isNode = m->node.startsWith('/');  // else a YAML file without nodes: it is its own entry
       QTreeWidgetItem * parent = top;
-      if (byFile && isNode && !file.isEmpty()) {
+      if (!live() && isNode) {
         auto & f = files[file];
         if (!f) f = group(top, file.section('/', -1), folder, name + "\n" + file, file);
         if (key == selected) open_.emplace(name + "\n" + file, true);
@@ -460,7 +476,7 @@ void MainWindow::fillTree()
       auto * item = new QTreeWidgetItem(parent, {text});
       item->setData(0, kKeyRole, key);
       item->setData(0, kNameRole, text);
-      item->setData(0, PathDelegate::kPathRole, parent != top ? QString() : isNode ? path : folder);
+      item->setData(0, PathDelegate::kPathRole, isNode ? QString() : folder);
       item->setToolTip(0, file.isEmpty() ? m->node : file);
       if (key == selected) ui_->nodeTree->setCurrentItem(item);
     }
@@ -522,7 +538,7 @@ void MainWindow::showNode(bool again)
       }
       for (const auto & p : m->params) {
         if (groupOf(p.name) != g) continue;
-        auto * r = new ParamRow(p, m->baseline[p.name]);
+        auto * r = new ParamRow(p, m->baseline[p.name], m->source[p.name], live() ? tr("now") : "yaml");
         connect(r, &ParamRow::edited, this, [this, key](const QString & name, const QVariant & v) { edit(key, name, v); });
         connect(r, &ParamRow::menuRequested, this, &MainWindow::showParamMenu);
         connect(r, &ParamRow::preferencesChanged, this, [this, r](const QString & name) {
@@ -554,7 +570,7 @@ void MainWindow::applyFilter()
   const bool whole = current() && named(*current()) && std::none_of(rows_.begin(), rows_.end(), [&](auto * r) { return has(r->param()); });
   for (auto * r : rows_) {
     const auto & p = r->param();
-    const bool differs = r->changed() || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
+    const bool differs = r->changed() || r->pending() || (p.yaml.isValid() && !sameValue(p.yaml, p.value));
     const bool pass = ui_->allButton->isChecked() || (ui_->favoriteButton->isChecked() && p.favorite) || (ui_->changedButton->isChecked() && differs);
     // ROS adds a dozen read-only qos_overrides to every node: only for those who search for them.
     const bool noise = find.isEmpty() && p.name.startsWith("qos_overrides.");
@@ -586,19 +602,26 @@ void MainWindow::applyFilter()
 
 void MainWindow::updateChanges()
 {
-  qsizetype all = 0, here = 0, unsaved = 0;
+  qsizetype all = 0, here = 0, edits = 0;
   std::map<QString, qsizetype> byKey;
   for (const auto & [key, m] : models())
     for (const auto & p : m.params) {
-      const bool differs = p.yaml.isValid() && !p.readOnly && !sameValue(p.yaml, p.value);
-      unsaved += differs;
-      if (m.changed(p)) ++all, ++byKey[key];
-      if (key == shownKey_ && (m.changed(p) || (p.yaml.isValid() && !sameValue(p.yaml, p.value)))) ++here;
+      const bool edited = m.present && m.edited(p), changed = edited || m.changed(p);
+      edits += edited;
+      if (changed) ++all, ++byKey[key];
+      if (key == shownKey_ && (changed || (p.yaml.isValid() && !sameValue(p.yaml, p.value)))) ++here;
     }
-  ui_->changesLabel->setText(all ? count(all, "change") : tr("No changes"));
+  const bool savable = std::any_of(live_.begin(), live_.end(), [](const auto & node) {
+    const Model & m = node.second;
+    return m.present && std::any_of(m.params.begin(), m.params.end(), [&m](const auto & p) { return p.yaml.isValid() && !p.readOnly && !sameValue(p.yaml, m.source.at(p.name)); });
+  });
+  ui_->changesLabel->setText(live() && edits ? tr("%1 not set").arg(edits) : all ? count(all, "change") : tr("No changes"));
   ui_->changedButton->setText(here ? tr("Changed %1").arg(here) : tr("Changed"));
   ui_->revertAllButton->setEnabled(all);
-  ui_->saveButton->setEnabled(unsaved);
+  ui_->revertAllButton->setToolTip(edits ? tr("Drop the edits") : tr("Bring back the start values, to set them"));
+  ui_->setButton->setEnabled(edits);
+  ui_->saveButton->setEnabled(edits);
+  ui_->saveRunningButton->setEnabled(savable);
   showIfDefault();
   for (QTreeWidgetItemIterator it(ui_->nodeTree); *it; ++it) {
     const QString key = (*it)->data(0, kKeyRole).toString();
@@ -620,26 +643,45 @@ void MainWindow::edit(const QString & key, const QString & name, const QVariant 
   const auto it = models().find(key);
   Param * p = it == models().end() ? nullptr : it->second.find(name);
   if (!p) return;
-  const QVariant old = p->value;
   p->value = value;
   {
     QSignalBlocker block(ui_->presetBox);
     ui_->presetBox->setCurrentIndex(-1);
   }
+  ui_->nodeStatus->clear();
   updateChanges();
-  if (!live()) return;
-  ros_.set(key, *p, value, [=, this](const QString & error) {
-    if (error.isEmpty()) return;
-    Param * p = live_[key].find(name);
-    if (p && sameValue(p->value, value)) p->value = old;
-    if (auto * r = live() ? row(key, name) : nullptr) {
-      if (p) r->showValue(p->value);
-      r->showError(error);
-    } else {
-      ui_->buildStatus->setText(name + ": " + error);
-    }
-    updateChanges();
-  });
+}
+
+void MainWindow::setParams()
+{
+  std::vector<std::pair<QString, Param>> todo;
+  for (const auto & [key, m] : live_)
+    if (m.present) for (const auto & p : m.params) if (m.edited(p)) todo.push_back({key, p});
+  struct Result { qsizetype left, set = 0; QStringList errors; };
+  auto result = std::make_shared<Result>(Result{qsizetype(todo.size()), 0, {}});
+  say(tr("Setting…"));
+  for (const auto & [key, param] : todo)
+    ros_.set(key, param, param.value, [this, key = key, name = param.name, value = param.value, result](const QString & error) {
+      Model & m = live_[key];
+      if (error.isEmpty()) m.source[name] = value, ++result->set;
+      else result->errors << name + ": " + error;
+      if (Param * p = m.find(name)) {
+        if (!error.isEmpty() && sameValue(p->value, value)) p->value = m.source[name];
+        if (auto * r = live() ? row(key, name) : nullptr) {
+          r->showValue(p->value, m.source[name]);
+          if (!error.isEmpty()) r->showError(error);
+        }
+      }
+      updateChanges();
+      if (--result->left == 0) say(tr("%1 set").arg(result->set) + (result->errors.isEmpty() ? QString() : tr(", not set: ") + result->errors.join("; ")));
+    });
+}
+
+void MainWindow::say(const QString & text)
+{
+  auto * label = live() ? ui_->nodeStatus : ui_->buildStatus;
+  label->setText(text);
+  label->setToolTip(text);
 }
 
 void MainWindow::apply(const QString & key, const QString & name, const QVariant & value)
@@ -650,10 +692,13 @@ void MainWindow::apply(const QString & key, const QString & name, const QVariant
 
 void MainWindow::revertAll()
 {
-  std::vector<std::tuple<QString, QString, QVariant>> back;
+  std::vector<std::tuple<QString, QString, QVariant>> edits, changes;
   for (const auto & [key, m] : models())
-    for (const auto & p : m.params)
-      if (m.changed(p) && m.present) back.push_back({key, p.name, m.baseline.at(p.name)});
+    for (const auto & p : m.params) {
+      if (m.present && m.edited(p)) edits.push_back({key, p.name, m.source.at(p.name)});
+      if (m.present && m.changed(p)) changes.push_back({key, p.name, m.baseline.at(p.name)});
+    }
+  const auto & back = edits.empty() ? changes : edits;
   for (const auto & [key, name, value] : back) apply(key, name, value);
 }
 
@@ -671,14 +716,15 @@ void MainWindow::askChoices(const QString & name)
   showNode(true);
 }
 
-void MainWindow::save()
+void MainWindow::save(const Models & models)
 {
   std::vector<SaveDialog::Item> items;
-  for (const auto & [key, m] : models())
+  for (const auto & [key, m] : models)
     for (const auto & p : m.params) {
-      if (!p.yaml.isValid() || p.readOnly || sameValue(p.yaml, p.value)) continue;
+      const QVariant value = &models == &live_ ? m.source.at(p.name) : p.value;
+      if (!m.present || !p.yaml.isValid() || p.readOnly || sameValue(p.yaml, value)) continue;
       // Values that differ for another reason (a launch file set them) are offered, not ticked.
-      items.push_back({{m.files.at(p.name).file, m.files.at(p.name).node, p.name, p.value}, p.yaml, m.changed(p)});
+      items.push_back({{m.files.at(p.name).file, m.files.at(p.name).node, p.name, value}, p.yaml, !sameValue(value, m.baseline.at(p.name))});
     }
   SaveDialog dialog(PathEdit::shorten(repo()), items, this);
   if (dialog.exec() != QDialog::Accepted) return;
@@ -755,12 +801,10 @@ void MainWindow::usePreset(int index)
 
   std::vector<std::tuple<QString, QString, QVariant>> todo;
   int missing = 0;
-  bool remote = false;
   if (action == kDefault)
     for (const auto & [key, m] : models())
       for (const auto & p : m.params) {
         if (!m.present || p.readOnly || sameValue(p.value, m.standard(p))) continue;
-        remote |= m.remote;
         todo.push_back({key, p.name, m.standard(p)});
       }
   else for (const auto & v : loadPreset(repo(), name)) {
@@ -769,18 +813,14 @@ void MainWindow::usePreset(int index)
     const Param * p = it->second.find(v.param);
     if (p->readOnly || p->type != v.type) { ++missing; continue; }
     if (sameValue(p->value, v.value)) continue;
-    remote |= it->second.remote;
     todo.push_back({it->first, v.param, v.value});
   }
-  if (remote && !todo.empty() &&
-    QMessageBox::question(this, tr("Preset"), tr("Set %1 on the robot now?").arg(count(qsizetype(todo.size()), "value"))) != QMessageBox::Yes)
-    return fillPresets();
   for (const auto & [key, param, value] : todo) apply(key, param, value);
   {
     QSignalBlocker block(ui_->presetBox);
     ui_->presetBox->setCurrentIndex(index);  // the edits had set it to Custom
   }
-  ui_->buildStatus->setText(tr("%1: %2 set").arg(name, count(qsizetype(todo.size()), "value")) + (missing ? tr(", %1 not found").arg(missing) : QString()));
+  say((live() ? tr("%1: %2 to set") : tr("%1: %2 to save")).arg(name, count(qsizetype(todo.size()), "value")) + (missing ? tr(", %1 not found").arg(missing) : QString()));
 }
 
 // A terminal on the machine the repo is on, already in the repo.
@@ -860,7 +900,7 @@ void MainWindow::compare()
     };
   };
   std::vector<CompareDialog::Side> sides{
-    {live() ? tr("Running now") : tr("Edited"), collect([](const Model &, const Param & p) { return p.value; })},
+    {live() ? tr("Running now") : tr("Edited"), collect([this](const Model & m, const Param & p) { return live() ? m.source.at(p.name) : p.value; })},
     {tr("YAML file"), collect([](const Model &, const Param & p) { return p.yaml; })},
     {tr("Last git commit"), collect([](const Model &, const Param & p) { return p.committed; })}};
   if (live()) sides.push_back({tr("When first seen"), collect([](const Model & m, const Param & p) { const auto it = m.baseline.find(p.name); return it == m.baseline.end() ? QVariant() : it->second; })});
@@ -1003,8 +1043,7 @@ void MainWindow::openSsh()
 
 void MainWindow::setupBuild()
 {
-  ui_->logView->hide();
-  connect(ui_->logButton, &QPushButton::toggled, ui_->logView, &QWidget::setVisible);
+  connect(ui_->logButton, &QPushButton::toggled, this, &MainWindow::updateTopBar);
   connect(ui_->buildButton, &QPushButton::clicked, this, &MainWindow::buildOrCancel);
   connect(ui_->settingsButton, &QPushButton::clicked, this, [this] { BuildDialog(repo(), scan_, this).exec(); });
   connect(&builder_, &Builder::output, this, [this](const QString & text) {

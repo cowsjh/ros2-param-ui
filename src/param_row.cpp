@@ -34,8 +34,8 @@ void setFlag(QWidget * w, const char * name, bool on)
 }
 }  // namespace
 
-ParamRow::ParamRow(const Param & param, const QVariant & baseline, QWidget * parent)
-: QFrame(parent), param_(param), baseline_(baseline)
+ParamRow::ParamRow(const Param & param, const QVariant & baseline, const QVariant & source, const QString & sourceName, QWidget * parent)
+: QFrame(parent), param_(param), baseline_(baseline), source_(source), sourceName_(sourceName)
 {
   auto * star = new QToolButton;
   star->setProperty("role", "icon");
@@ -121,16 +121,11 @@ void ParamRow::setValue(const QVariant & value)
   emit edited(param_.name, value);
 }
 
-void ParamRow::showValue(const QVariant & value)
+void ParamRow::showValue(const QVariant & value, const QVariant & source)
 {
   param_.value = value;
+  source_ = source;
   if (!dragging_) refresh();
-}
-
-void ParamRow::showYaml(const QVariant & value)
-{
-  param_.yaml = value;
-  refresh();
 }
 
 void ParamRow::showError(const QString & why)
@@ -270,7 +265,7 @@ QWidget * ParamRow::makeNumber()
     lay->addWidget(bound(false));
     lay->addWidget(slider, 1);
     lay->addWidget(bound(true));
-    // Dragging only previews the number; the value goes out on release (keyboard steps go out at once).
+    // Dragging only previews the number; the edit is made on release (keyboard steps make one at once).
     connect(slider, &QSlider::sliderPressed, this, [this] { dragging_ = true; });
     connect(slider, &QSlider::valueChanged, this, [this, slider, edit, at](int pos) {
       if (slider->isSliderDown()) edit->setText(toText(at(pos)));
@@ -301,10 +296,13 @@ void ParamRow::refresh()
 {
   show_();
   const bool differs = param_.yaml.isValid() && !sameValue(param_.yaml, param_.value);
-  yaml_->setText(!param_.yaml.isValid() ? tr("not in yaml") : differs ? "yaml " + toText(param_.yaml) : QString());
-  yaml_->setToolTip(differs ? toText(param_.yaml) : QString());
-  setFlag(yaml_, "differs", differs);
-  setFlag(this, "changed", changed());
-  undo_->setVisible(changed());
-  undo_->setToolTip(tr("Revert to %1").arg(toText(baseline_)));
+  yaml_->setText(pending() ? sourceName_ + " " + toText(source_) : differs ? "yaml " + toText(param_.yaml) :
+    changed() && !param_.yaml.isValid() ? tr("not in yaml") : QString());
+  yaml_->setToolTip(yaml_->text());
+  setFlag(yaml_, "differs", differs && !pending());
+  setFlag(yaml_, "edited", pending());
+  setFlag(this, "changed", changed() && !pending());
+  setFlag(this, "edited", pending());
+  undo_->setVisible(changed() || pending());
+  undo_->setToolTip(tr("Revert to %1").arg(toText(pending() ? source_ : baseline_)));
 }

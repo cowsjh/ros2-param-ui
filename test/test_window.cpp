@@ -52,6 +52,12 @@ class TestWindow : public QObject {
     QFile f(dir_.path() + "/repo/ws/src/nav/config/p.yaml");
     return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
   }
+  void send() { child<QPushButton>("setButton")->click(); }
+  void showMode(const char * button, const QString & param)
+  {
+    child<QPushButton>(button)->click();
+    QTRY_VERIFY(row(param));
+  }
   void shot(const char * name)
   {
     const QString to = qEnvironmentVariable("PARAM_UI_SHOTS");
@@ -141,29 +147,54 @@ private slots:
     QCOMPARE(row("FollowPath.critics")->param().type, Param::Type::StringArray);
     QTRY_COMPARE(child<QLabel>("batteryStatus")->text(), "12.1 V");
     QVERIFY(!child<QWidget>("topBar")->property("real").toBool());  // the node runs on this machine
-    QVERIFY(!child<QPushButton>("saveButton")->isEnabled());
+    QVERIFY(!child<QPushButton>("setButton")->isEnabled());
+    // Runtime has what belongs to the nodes, YAML what belongs to the files.
+    for (const char * name : {"saveButton", "saveRunningButton", "buildButton", "logButton", "settingsButton", "browseButton"})
+      QVERIFY2(child<QWidget>(name)->isHidden(), name);
+    child<QPushButton>("yamlButton")->click();
+    for (const char * name : {"setButton", "exploreButton", "domainLabel"}) QVERIFY2(child<QWidget>(name)->isHidden(), name);
+    for (const char * name : {"saveButton", "buildButton", "browseButton"}) QVERIFY2(!child<QWidget>(name)->isHidden(), name);
+    showMode("runtimeButton", "rate");
   }
 
   void setsValuesInTheNode()
   {
+    // An edit waits for the button, also when the node reports another value or declares more meanwhile.
     row("speed")->setValue(1.5);
+    QCOMPARE(child<QLabel>("changesLabel")->text(), "1 not set");
+    node_->set_parameter(rclcpp::Parameter("speed", 1.2));
+    node_->declare_parameter("early", 1);
+    QTRY_VERIFY(row("early"));
+    QCOMPARE(row("speed")->param().value.toDouble(), 1.5);
+    QCOMPARE(node_->get_parameter("speed").as_double(), 1.2);
+    child<QPushButton>("revertAllButton")->click();  // drops the edit, sends nothing
+    QCOMPARE(row("speed")->param().value.toDouble(), 1.2);
+    QVERIFY(!child<QPushButton>("setButton")->isEnabled());
+    row("speed")->setValue(1.5);
+    shot("edited");
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.5);
+    QTRY_COMPARE(child<QLabel>("nodeStatus")->text(), "1 set");
+    QVERIFY(!row("speed")->pending() && row("speed")->changed());
     row("FollowPath.critics")->setValue(QVariantList{"a", "c, d"});
+    send();
     QTRY_COMPARE(node_->get_parameter("FollowPath.critics").as_string_array(), (std::vector<std::string>{"a", "c, d"}));
 
-    // Dragging sends nothing until the release.
+    // Dragging is no edit until the release.
     auto * slider = row("speed")->findChild<QSlider *>();
     slider->setSliderDown(true);
     slider->setSliderPosition(3);
-    QTest::qWait(300);
-    QCOMPARE(node_->get_parameter("speed").as_double(), 1.5);
+    QCOMPARE(row("speed")->param().value.toDouble(), 1.5);
     slider->setSliderDown(false);
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 0.3);
     row("speed")->setValue(1.5);
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.5);
 
     // Refused: the reason shows and the old value is back.
     row("FollowPath.gain")->setValue(9.0);
+    send();
     QTRY_COMPARE(row("FollowPath.gain")->param().value.toDouble(), 0.5);
     auto labels = row("FollowPath.gain")->findChildren<QLabel *>();
     QVERIFY(std::any_of(labels.begin(), labels.end(), [](auto * l) { return l->isVisible() && l->text().contains("unstable"); }));
@@ -197,14 +228,17 @@ private slots:
       if (!to.isEmpty()) dialog->grab().save(to + "/save.png");
       dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
     });
-    child<QPushButton>("saveButton")->click();
+    showMode("yamlButton", "speed");
+    child<QPushButton>("saveRunningButton")->click();
     QTRY_COMPARE(file(), "controller:\n  ros__parameters:\n    speed: 1.5 # tuned\n    FollowPath:\n      gain: 0.5\n      mode: fast\n");
+    showMode("runtimeButton", "rate");
     QTRY_COMPARE(row("speed")->param().yaml.toDouble(), 1.5);
   }
 
   void revertAllGoesBackToTheStart()
   {
     child<QPushButton>("revertAllButton")->click();
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
     QTRY_COMPARE(node_->get_parameter("FollowPath.mode").as_string(), "fast");
     QTRY_COMPARE(child<QLabel>("changesLabel")->text(), "No changes");
@@ -222,6 +256,7 @@ private slots:
     row("speed")->setValue(0.7);
     row("FollowPath.critics")->setValue(QVariantList{"z"});  // not in the file: Default is the start value
     QCOMPARE(box->currentIndex(), -1);
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 0.7);
     QTimer::singleShot(300, this, [] {
       auto * dialog = qobject_cast<QInputDialog *>(qApp->activeModalWidget());
@@ -232,14 +267,17 @@ private slots:
     QCOMPARE(box->currentText(), "slow, wet");
 
     choose("Default");
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
     QTRY_COMPARE(node_->get_parameter("FollowPath.critics").as_string_array(), (std::vector<std::string>{"a", "b"}));
     QCOMPARE(box->currentText(), "Default");
     choose("slow, wet");
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 0.7);
     QTRY_COMPARE(node_->get_parameter("FollowPath.critics").as_string_array(), (std::vector<std::string>{"z"}));
     QCOMPARE(box->currentText(), "slow, wet");
     choose("Default");
+    send();
     QTRY_COMPARE(node_->get_parameter("speed").as_double(), 1.0);
 
     // In YAML mode it brings the committed value back as an edit to save.
@@ -351,23 +389,24 @@ private slots:
     QTRY_VERIFY(treeBar->maximum() > 0);
     treeBar->setValue(treeBar->maximum());
     const int treeAt = treeBar->value();
-    emit child<QPushButton>("byFileButton")->toggled(false);  // fills the list again
+    emit child<QPushButton>("runtimeButton")->toggled(true);  // fills the list again
     QTest::qWait(100);
     QCOMPARE(treeBar->value(), treeAt);
     tree->setMaximumHeight(QWIDGETSIZE_MAX);
   }
 
-  void fileListLeavesOutNodesWithoutYaml()
+  void onlyRuntimeListsNodesWithoutYaml()
   {
     auto bare = std::make_shared<rclcpp::Node>("bare");
     executor_->add_node(bare);
     auto * tree = child<QTreeWidget>("nodeTree");
     auto listed = [&](const QString & name) { return !tree->findItems(name, Qt::MatchStartsWith | Qt::MatchRecursive).isEmpty(); };
     QTRY_VERIFY(listed("bare"));
-    child<QPushButton>("byFileButton")->click();
-    QVERIFY(!listed("bare") && !listed("No YAML"));
-    QVERIFY(listed("controller"));
-    child<QPushButton>("byNodeButton")->click();
+    QVERIFY(listed("Other nodes") && !listed("p.yaml"));
+    child<QPushButton>("yamlButton")->click();
+    QVERIFY(!listed("bare") && !listed("Other nodes"));
+    QVERIFY(listed("controller") && listed("p.yaml"));
+    showMode("runtimeButton", "rate");
     QVERIFY(listed("bare"));
     executor_->remove_node(bare);
     bare.reset();
@@ -453,11 +492,6 @@ private slots:
     };
     auto path = [](QTreeWidgetItem * i) { return i->data(0, Qt::UserRole + 2).toString(); };
     QCOMPARE(path(find("my_nav")), "ws/src/nav");
-    QCOMPARE(path(find("my_nav")->child(0)), "config/p.yaml");
-    QVERIFY(!find("p.yaml"));
-    shot("list_node");
-
-    child<QPushButton>("byFileButton")->click();
     auto * file = find("p.yaml");
     QVERIFY(file && file->parent()->text(0) == "my_nav");
     QCOMPARE(path(file), "config");
@@ -519,11 +553,7 @@ private slots:
     QVERIFY(!find("p.yaml")->isExpanded());  // as the user left it
     QVERIFY(!find("a.yaml")->isHidden());
 
-    // Running nodes are listed below the file they were started from.
-    child<QPushButton>("runtimeButton")->click();
-    QTRY_VERIFY(row("rate"));
-    QVERIFY(find("p.yaml") && find("p.yaml")->childCount() == 1 && !find("a.yaml"));
-    child<QPushButton>("byNodeButton")->click();
+    showMode("runtimeButton", "rate");
     QVERIFY(!find("p.yaml"));
   }
 
@@ -546,6 +576,7 @@ private slots:
     QTRY_VERIFY(row("baud"));
     QCOMPARE(row("baud")->param().yaml.toInt(), 9600);
     row("baud")->setValue(qlonglong(115200));
+    send();
     QTRY_COMPARE(lidar->get_parameter("baud").as_int(), 115200);
     QTimer::singleShot(300, this, [] {
       auto * dialog = qApp->activeModalWidget();
@@ -553,12 +584,14 @@ private slots:
       for (int i = 0; i < list->count(); ++i) list->item(i)->setCheckState(list->item(i)->text().contains("baud") ? Qt::Checked : Qt::Unchecked);
       dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
     });
-    child<QPushButton>("saveButton")->click();
+    child<QPushButton>("yamlButton")->click();
+    child<QPushButton>("saveRunningButton")->click();
     auto saved = [this] {
       QFile f(dir_.path() + "/repo/lidar/one.yaml");
       return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
     };
     QTRY_VERIFY(saved().contains("baud: 115200"));
+    showMode("runtimeButton", "baud");
     executor_->remove_node(lidar);
     lidar.reset();
     QTRY_VERIFY(!item());

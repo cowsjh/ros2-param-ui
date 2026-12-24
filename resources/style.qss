@@ -23,9 +23,11 @@ QLabel[role="name"] { font-family: "Ubuntu Mono", "DejaVu Sans Mono"; font-size:
 QLabel[role="locked"] { color: #8d98a5; font-family: "Ubuntu Mono", "DejaVu Sans Mono"; font-size: 14px; }
 QLabel[role="yaml"] { color: #8d98a5; font-size: 12px; }
 QLabel[role="yaml"][differs="true"] { color: #f0b454; }
+QLabel[role="yaml"][edited="true"] { color: #7db7f0; }
 ParamRow { border-bottom: 1px solid #262c33; background: transparent; }
 ParamRow:hover { background: #20252b; }
 ParamRow[changed="true"] { background: #2a2720; }
+ParamRow[edited="true"] { background: #1d2b3a; }
 
 QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {
   background: #14171b; border: 1px solid #38404a; border-radius: 4px; padding: 4px 8px; min-height: 20px;
@@ -43,7 +45,7 @@ QPushButton:hover, QToolButton:hover { background: #363e48; }
 QPushButton:focus, QToolButton:focus { border-color: #4a9ff0; }
 QPushButton:checked { background: #2f5f92; border-color: #4a9ff0; color: #ffffff; }
 QPushButton:disabled { color: #626c78; }
-QPushButton#saveButton:enabled { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
+QPushButton#setButton:enabled, QPushButton#saveButton:enabled { background: #2f7fd1; border-color: #2f7fd1; color: #ffffff; font-weight: 700; }
 QToolButton[role="icon"] { background: transparent; border: 1px solid transparent; padding: 0; font-size: 16px; color: #626c78; }
 QToolButton[role="icon"]:hover, QToolButton[role="icon"]:focus { border-color: #434b56; color: #d9dee4; }
 QToolButton#undo { color: #f0b454; }

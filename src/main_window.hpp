@@ -30,7 +30,7 @@ protected:
   void closeEvent(QCloseEvent * event) override;
 
 private:
-  // A node as shown: a running one, or its section in a YAML file. param.value is the live value or the unsaved edit.
+  // A node as shown: a running one, or its section in a YAML file. param.value is what the window shows, an edit too.
   struct Model {
     QString node, package, packageDir;
     QString from;  // live: the YAML file it was started from, as far as the values tell
@@ -39,12 +39,14 @@ private:
     bool stale = false;  // loaded, but it has declared more since
     QString error;
     std::vector<Param> params;
-    std::map<QString, QVariant> baseline;  // what undo goes back to: first seen live, or the file's value
+    std::map<QString, QVariant> source;  // what the node or the file has now
+    std::map<QString, QVariant> baseline;  // the start: first seen live, or the file's value
     struct Place { QString file, node; };
     std::map<QString, Place> files;  // param -> where the YAML has it; node may be the wildcard /**
     Param * find(const QString & name);
     QString yamlFile() const { return file.isEmpty() ? from : file; }  // empty: none
-    bool changed(const Param & p) const;
+    bool changed(const Param & p) const;  // since the start
+    bool edited(const Param & p) const;  // not set in the node, or not saved to the file, yet
     QVariant standard(const Param & p) const;  // what the Default preset sets
   };
   using Models = std::map<QString, Model>;  // by node, or by file and node
@@ -56,7 +58,7 @@ private:
   QString repo() const { return repo_; }
   void setRepo(const QString & dir);
   void showRepo(const QString & text);
-  bool mayDropEdits();
+  bool mayDrop(const Models & models, const QString & question);
   void loadYaml();
   void takeYaml(const YamlRepo & repo);
   void joinYaml(Model & model);  // fills in the YAML values of a running node
@@ -85,7 +87,9 @@ private:
   ParamRow * row(const QString & key, const QString & name) const;  // null when another node is shown
   void askChoices(const QString & name);
   void revertAll();
-  void save();
+  void setParams();  // sends the edits to the nodes
+  void save(const Models & models);  // edits of the files, or values of the running nodes
+  void say(const QString & text);
   void fillPresets();
   void usePreset(int index);
   void showIfDefault();

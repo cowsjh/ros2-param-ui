@@ -255,45 +255,6 @@
          </widget>
         </item>
         <item>
-         <layout class="QHBoxLayout" name="listLayout">
-          <property name="spacing">
-           <number>6</number>
-          </property>
-          <item>
-           <widget class="QPushButton" name="byNodeButton">
-            <property name="toolTip">
-             <string>List the nodes of each package</string>
-            </property>
-            <property name="text">
-             <string>Node</string>
-            </property>
-            <property name="checkable">
-             <bool>true</bool>
-            </property>
-            <property name="autoExclusive">
-             <bool>true</bool>
-            </property>
-           </widget>
-          </item>
-          <item>
-           <widget class="QPushButton" name="byFileButton">
-            <property name="toolTip">
-             <string>List the YAML files of each package, with their nodes</string>
-            </property>
-            <property name="text">
-             <string>File</string>
-            </property>
-            <property name="checkable">
-             <bool>true</bool>
-            </property>
-            <property name="autoExclusive">
-             <bool>true</bool>
-            </property>
-           </widget>
-          </item>
-         </layout>
-        </item>
-        <item>
          <widget class="QTreeWidget" name="nodeTree">
           <property name="horizontalScrollBarPolicy">
            <enum>Qt::ScrollBarAlwaysOff</enum>
@@ -492,6 +453,19 @@
         </widget>
        </item>
        <item>
+        <widget class="QLabel" name="nodeStatus">
+         <property name="sizePolicy">
+          <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+           <horstretch>1</horstretch>
+           <verstretch>0</verstretch>
+          </sizepolicy>
+         </property>
+         <property name="role" stdset="0">
+          <string>muted</string>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QLabel" name="buildStatus">
          <property name="sizePolicy">
           <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
@@ -522,6 +496,26 @@
         <widget class="QPushButton" name="revertAllButton">
          <property name="text">
           <string>Revert all</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPushButton" name="setButton">
+         <property name="text">
+          <string>Set param</string>
+         </property>
+         <property name="toolTip">
+          <string>Set the edited values in the running nodes. No file changes</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPushButton" name="saveRunningButton">
+         <property name="text">
+          <string>Save running values…</string>
+         </property>
+         <property name="toolTip">
+          <string>Write values of the running nodes to the YAML files</string>
          </property>
         </widget>
        </item>
