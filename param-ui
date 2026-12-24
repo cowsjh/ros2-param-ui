@@ -30,8 +30,11 @@ if [ -n "$robot" ]; then
 for p in $(pgrep -f -- --ros-args); do
   e=$(tr '\0' '\n' 2> /dev/null < "/proc/$p/environ") || continue
   d=$(sed -n 's/^ROS_DOMAIN_ID=//p' <<< "$e")
-  w=$(sed -n 's/^AMENT_PREFIX_PATH=//p' <<< "$e" | tr : '\n' | sed -n 's|^\(/.*\)/install\(/[^/]*\)\?$|\1|p' | head -n 1)
-  [ -z "$w" ] || w=$(git -C "$w" rev-parse --show-toplevel 2> /dev/null || echo "$w")
+  w=
+  while read -r dir; do  # the first workspace in a git repo, else the first: an overlay on top may be only a patched copy
+    if top=$(git -C "$dir" rev-parse --show-toplevel 2> /dev/null); then w=$top; break; fi
+    w=${w:-$dir}
+  done < <(sed -n 's/^AMENT_PREFIX_PATH=//p' <<< "$e" | tr : '\n' | sed -n 's|^\(/.*\)/install\(/[^/]*\)\?$|\1|p' | uniq)
   echo "node ${d:-0} ${w/#$HOME/\~}"
 done
 bash -ic 'echo "shell ${ROS_DOMAIN_ID:-0}"' 2> /dev/null < /dev/null

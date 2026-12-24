@@ -24,3 +24,13 @@ is 'RUN args=pa09.local domain=5 peer=10.0.0.9'
 is 'RUN args= domain=77 peer=10.0.0.9' 77
 export ROS_STATIC_PEERS=10.0.0.250
 is 'RUN args= domain=5 peer=10.0.0.250'
+# what the robot runs: the git repo below an overlay that is none, and an overlay alone
+sed -n "/<<'REMOTE'/,/^REMOTE/p" "$1" | sed '1d;$d' > "$t/remote.sh"
+mkdir -p "$t/repo/ws/install/a" "$t/over/install/b"; git init -q "$t/repo"
+AMENT_PREFIX_PATH=$t/over/install/b:$t/repo/ws/install/a:/opt/ros/x ROS_DOMAIN_ID=91 bash -c 'exec -a "x --ros-args" sleep 20' & one=$!
+AMENT_PREFIX_PATH=$t/over/install/b:/opt/ros/x ROS_DOMAIN_ID=92 bash -c 'exec -a "x --ros-args" sleep 20' & two=$!
+trap 'kill $one $two; rm -rf "$t"' EXIT
+sleep 0.3
+got=$(HOME=$t bash "$t/remote.sh" | grep '^node 9[12] ' | sort)
+[ "$got" = "node 91 ~/repo
+node 92 ~/over" ] || { echo "running from: got '$got'"; exit 1; }
