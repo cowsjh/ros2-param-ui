@@ -118,7 +118,7 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   text_ = new TreeText;
   text_->setObjectName("explorerText");
   text_->setOpenLinks(false);
-  text_->document()->setDefaultStyleSheet("a { color: #6db3f7; text-decoration: none; } h2 { font-size: 20px; } h3 { font-size: 14px; }");
+  text_->document()->setDefaultStyleSheet("a { color: #6db3f7; text-decoration: none; } h2 { font-size: x-large; } h3 { font-size: medium; }");
   rate_ = new QLabel;
   rate_->setObjectName("explorerRate");
   auto * bar = new QHBoxLayout;

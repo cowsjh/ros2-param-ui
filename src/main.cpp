@@ -1,9 +1,11 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QSettings>
 #include <unistd.h>
 
 #include "main_window.hpp"
+#include "zoom.hpp"
 
 // param_ui [robot [repo]]: the robot is its ssh name, the repo the one its nodes run from. The param-ui script finds both.
 // The ROS domain and discovery settings are those of the shell, as for every ROS 2 program.
@@ -17,8 +19,7 @@ int main(int argc, char ** argv)
   qunsetenv("PARAM_UI_STARTED");
   QApplication app(argc, argv);
   app.setStyle("Fusion");
-  QFile qss(":/style.qss");
-  if (qss.open(QIODevice::ReadOnly)) app.setStyleSheet(qss.readAll());
+  setZoom(QSettings("param_ui", "param_ui").value("zoom", 100).toInt());
   MainWindow w(app.arguments().value(1), app.arguments().value(2));
   w.show();
   return app.exec();

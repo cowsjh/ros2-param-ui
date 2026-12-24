@@ -96,6 +96,7 @@ private:
   void fillPresets();
   void usePreset(int index);
   void showPreset();
+  void zoom(int percent);
   void holdPreset(const QString & name);  // the preset in use; empty: none
   Models::iterator place(const QString & node, const QString & param);
 

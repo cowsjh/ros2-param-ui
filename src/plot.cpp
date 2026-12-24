@@ -13,6 +13,8 @@
 #include <cmath>
 #include <optional>
 
+#include "zoom.hpp"
+
 namespace {
 // Told apart also by colour-blind eyes on this background, in this order.
 const QColor kColors[] = {0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b, 0x0aac23};
@@ -37,7 +39,7 @@ public:
   }
 
 protected:
-  void mouseMoveEvent(QMouseEvent * e) override { mouse_ = e->position(); update(); }
+  void mouseMoveEvent(QMouseEvent * e) override { mouse_ = e->position() / zoomFactor(); update(); }
   void leaveEvent(QEvent *) override { mouse_.reset(); update(); }
 
   void paintEvent(QPaintEvent *) override
@@ -45,7 +47,11 @@ protected:
     QPainter g(this);
     g.setRenderHint(QPainter::Antialiasing);
     g.fillRect(rect(), QColor(0x14171b));
-    const QRectF area = QRectF(rect()).adjusted(64, 12, -16, -28);
+    QFont at100 = font();
+    at100.setPixelSize(13);
+    g.setFont(at100);
+    g.scale(zoomFactor(), zoomFactor());
+    const QRectF all(QPointF(), QSizeF(size()) / zoomFactor()), area = all.adjusted(64, 12, -16, -28);
     const double end = plot_->pausedAt_ ? plot_->pausedAt_ : nowSeconds(), span = plot_->span_->currentData().toDouble(), start = end - span;
     double low = INFINITY, high = -INFINITY;
     for (const auto & s : plot_->series_)
@@ -54,7 +60,7 @@ protected:
     const QColor muted(0x8d98a5), grid(0x2c323a);
     if (low > high) {
       g.setPen(muted);
-      g.drawText(rect(), Qt::AlignCenter, plot_->series_.empty() ? tr("Right-click a number on a topic page of the Explorer to plot it") : tr("Waiting for messages…"));
+      g.drawText(all, Qt::AlignCenter, plot_->series_.empty() ? tr("Right-click a number on a topic page of the Explorer to plot it") : tr("Waiting for messages…"));
       return;
     }
     const double pad = high > low ? 0.08 * (high - low) : std::max(1e-3, 0.1 * std::abs(high));
@@ -111,7 +117,7 @@ private:
       g.drawEllipse(QPointF(x(it->x()), y(it->y())), 5, 5);
     }
     int width = 0;
-    for (const auto & l : lines) width = std::max(width, fontMetrics().horizontalAdvance(l));
+    for (const auto & l : lines) width = std::max(width, g.fontMetrics().horizontalAdvance(l));
     QRectF box(mouse_->x() + 14, area.top() + 6, width + 36, lines.size() * 20 + 10);
     if (box.right() > area.right()) box.moveRight(mouse_->x() - 14);
     g.setPen(QColor(0x434b56));

@@ -1,3 +1,4 @@
+#include <QScrollArea>
 #include <QApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -737,6 +738,40 @@ private slots:
     child<QPushButton>("logButton")->setChecked(false);
     qputenv("PATH", path);
     showMode("runtimeButton", "rate");
+  }
+
+  void zooms()
+  {
+    child<QPushButton>("allButton")->click();
+    auto * speed = row("speed");
+    auto * box = speed->findChild<QLineEdit *>();
+    auto * list = child<QTreeWidget>("nodeTree");
+    const int width = box->width(), font = list->fontInfo().pixelSize();
+    const QVariant before = speed->param().value;
+    speed->setValue(0.33);
+    window_->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window_.get()));
+    for (int i = 0; i < 5; ++i) QTest::keyClick(window_.get(), i % 2 ? Qt::Key_Plus : Qt::Key_Equal, Qt::ControlModifier);
+    QCOMPARE(QSettings("param_ui", "param_ui").value("zoom").toInt(), 150);
+    QCOMPARE(row("speed"), speed);  // the same row, with its edit
+    QCOMPARE(speed->param().value.toDouble(), 0.33);
+    QTRY_VERIFY(std::abs(list->fontInfo().pixelSize() - 1.5 * font) <= 1);
+    QTRY_VERIFY(std::abs(speed->findChildren<QLineEdit *>().contains(box) ? box->width() - 1.5 * width : 99) <= 1);
+    QTest::qWait(50);
+    shot("zoom150");
+    auto * sideways = child<QScrollArea>("scrollArea")->horizontalScrollBar();
+    QVERIFY(sideways->maximum() == 0 || sideways->isVisible());  // nothing is out of reach
+    for (int i = 0; i < 20; ++i) QTest::keyClick(window_.get(), Qt::Key_Plus, Qt::ControlModifier);
+    QCOMPARE(QSettings("param_ui", "param_ui").value("zoom").toInt(), 200);
+    qInfo("least width at 200 %%: %d", window_->minimumSizeHint().width());
+    for (int i = 0; i < 20; ++i) QTest::keyClick(window_.get(), Qt::Key_Minus, Qt::ControlModifier);
+    QCOMPARE(QSettings("param_ui", "param_ui").value("zoom").toInt(), 70);
+    QTest::qWait(50);
+    shot("zoom70");
+    QTest::keyClick(window_.get(), Qt::Key_0, Qt::ControlModifier);
+    QTRY_COMPARE(box->width(), width);
+    QCOMPARE(list->fontInfo().pixelSize(), font);
+    speed->setValue(before);
   }
 
   void readsTheRepoOnceSshAnswers()

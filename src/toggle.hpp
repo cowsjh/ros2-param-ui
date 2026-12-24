@@ -2,6 +2,8 @@
 #include <QAbstractButton>
 #include <QPainter>
 
+#include "zoom.hpp"
+
 // On/off switch; Qt has none.
 class Toggle : public QAbstractButton {
 public:
@@ -11,13 +13,17 @@ public:
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::StrongFocus);
   }
-  QSize sizeHint() const override { return {78, 24}; }
+  QSize sizeHint() const override { return {px(78), px(24)}; }
 
 protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
+    QFont at100 = font();
+    at100.setPixelSize(13);
+    p.setFont(at100);
+    p.scale(zoomFactor(), zoomFactor());
     const QRectF track(1, 2, 38, 20);
     p.setPen(hasFocus() ? QPen(QColor("#9cccfa"), 1.5) : QPen(Qt::NoPen));
     p.setBrush(QColor(isChecked() ? "#2f7fd1" : "#434b56"));

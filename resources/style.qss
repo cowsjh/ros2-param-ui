@@ -51,6 +51,7 @@ QToolButton[role="icon"]:hover, QToolButton[role="icon"]:focus { border-color: #
 QToolButton#undo { color: #f0b454; }
 QToolButton[role="icon"]:checked { color: #f0b454; }
 
+QSlider:horizontal { min-height: 18px; }
 QSlider::groove:horizontal { height: 4px; background: #38404a; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #4a9ff0; border-radius: 2px; }
 QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: #e8edf2; }
@@ -63,7 +64,9 @@ QTreeWidget::item:selected, QListWidget::item:selected { background: #2f5f92; co
 
 QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar::handle:vertical { background: #38404a; border-radius: 5px; min-height: 30px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; }
+QScrollBar::handle:horizontal { background: #38404a; border-radius: 5px; min-width: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QDialog { background: #1b1f24; }

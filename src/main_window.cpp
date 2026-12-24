@@ -8,7 +8,9 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QScrollBar>
+#include <QScreen>
 #include <QSettings>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QApplication>
 #include <QClipboard>
@@ -33,6 +35,7 @@
 #include "path_edit.hpp"
 #include "preferences.hpp"
 #include "save_dialog.hpp"
+#include "zoom.hpp"
 #include "ssh.hpp"
 #include "ui_main_window.h"
 
@@ -88,7 +91,17 @@ MainWindow::MainWindow(const QString & robot, const QString & running, QWidget *
 : QMainWindow(parent), ui_(new Ui::MainWindow), domain_(qEnvironmentVariableIntValue("ROS_DOMAIN_ID"))
 {
   ui_->setupUi(this);
-  ui_->splitter->setSizes({330, 870});
+  ui_->splitter->setSizes({px(330), 1200 - px(330)});
+  ui_->repoBox->setMaximumWidth(px(420));
+  ui_->presetBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+  auto onKey = [this](const QString & keys, auto percent) {
+    auto * shortcut = new QShortcut(QKeySequence(keys), this);
+    shortcut->setContext(Qt::ApplicationShortcut);  // in the Explorer and the plot too
+    connect(shortcut, &QShortcut::activated, this, [this, percent] { zoom(percent()); });
+  };
+  for (const char * keys : {"Ctrl++", "Ctrl+="}) onKey(keys, [] { return zoomPercent + 10; });
+  onKey("Ctrl+-", [] { return zoomPercent - 10; });
+  onKey("Ctrl+0", [] { return 100; });
   ui_->splitter->setStretchFactor(1, 1);
   auto * mode = new QButtonGroup(this);
   mode->addButton(ui_->runtimeButton);
@@ -705,6 +718,25 @@ void MainWindow::setParams()
       updateChanges();
       if (--result->left == 0) say(tr("%1 set").arg(result->set) + (result->errors.isEmpty() ? QString() : tr(", not set: ") + result->errors.join("; ")));
     });
+}
+
+void MainWindow::zoom(int percent)
+{
+  const double before = zoomFactor();
+  setZoom(percent);
+  QSettings("param_ui", "param_ui").setValue("zoom", zoomPercent);
+  ui_->repoBox->setMaximumWidth(px(420));
+  // The window grows and shrinks along, as far as the screen allows; beyond that the rows scroll sideways.
+  const double ratio = zoomFactor() / before;
+  auto sizes = ui_->splitter->sizes();
+  if (!isMaximized() && !isFullScreen()) {
+    const QSize wanted = (QSizeF(size()) * ratio).toSize().boundedTo(screen()->availableSize());
+    resize(ratio > 1 ? wanted.expandedTo(size()) : wanted);
+    sizes = ui_->splitter->sizes();
+  }
+  const int list = qRound(sizes[0] * ratio);
+  ui_->splitter->setSizes({list, sizes[0] + sizes[1] - list});
+  say(tr("Zoom %1 %").arg(zoomPercent));
 }
 
 void MainWindow::say(const QString & text)

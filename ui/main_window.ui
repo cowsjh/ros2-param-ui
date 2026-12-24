@@ -378,7 +378,7 @@
            <bool>true</bool>
           </property>
           <property name="horizontalScrollBarPolicy">
-           <enum>Qt::ScrollBarAlwaysOff</enum>
+           <enum>Qt::ScrollBarAsNeeded</enum>
           </property>
           <widget class="QWidget" name="rows">
            <layout class="QVBoxLayout" name="rowLayout">

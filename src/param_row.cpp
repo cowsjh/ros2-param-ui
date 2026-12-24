@@ -16,6 +16,7 @@
 
 #include "elided_label.hpp"
 #include "toggle.hpp"
+#include "zoom.hpp"
 
 namespace {
 QLabel * label(const QString & s, const char * role)
@@ -40,7 +41,7 @@ ParamRow::ParamRow(const Param & param, const QVariant & baseline, const QVarian
   auto * star = new QToolButton;
   star->setProperty("role", "icon");
   star->setCheckable(true);
-  star->setFixedSize(26, 26);
+  fixSize(star, 26, 26);
   star->setAccessibleName(tr("Favorite"));
   star->setToolTip(tr("Favorite"));
   auto drawStar = [star](bool on) { star->setText(on ? "★" : "☆"); };
@@ -67,15 +68,15 @@ ParamRow::ParamRow(const Param & param, const QVariant & baseline, const QVarian
   auto * nameBox = new QWidget;
   nameBox->setLayout(names);
   names->setContentsMargins(0, 0, 0, 0);
-  nameBox->setFixedWidth(270);
+  fixSize(nameBox, 270);
 
   yaml_ = label("", "yaml");
-  yaml_->setFixedWidth(110);
+  fixSize(yaml_, 110);
   undo_ = new QToolButton;
   undo_->setProperty("role", "icon");
   undo_->setObjectName("undo");
   undo_->setText("↺");
-  undo_->setFixedSize(26, 26);
+  fixSize(undo_, 26, 26);
   undo_->setAccessibleName(tr("Revert"));
   QSizePolicy keep = undo_->sizePolicy();
   keep.setRetainSizeWhenHidden(true);
@@ -205,7 +206,7 @@ QWidget * ParamRow::makeNumber()
   auto * edit = new QLineEdit;  // not a spin box: that rounds doubles and cannot hold a 64-bit integer
   edit->setAccessibleName(param_.name);
   edit->setAlignment(Qt::AlignRight);
-  edit->setFixedWidth(100);
+  fixSize(edit, 100);
   connect(edit, &QLineEdit::editingFinished, this, [this, edit] {
     if (edit->text() == toText(param_.value)) return;
     const QVariant v = fromText(edit->text(), param_.type);
@@ -236,12 +237,12 @@ QWidget * ParamRow::makeNumber()
       if (param_.range->declared) {
         auto * l = label(QString::number(v), "range");
         l->setToolTip(tr("Range set by the node"));
-        if (upper) l->setFixedWidth(44);
+        if (upper) fixSize(l, 44);
         return l;
       }
       auto * e = new QLineEdit(QString::number(v));
       e->setProperty("role", "range");
-      e->setFixedWidth(44);
+      fixSize(e, 44);
       e->setAlignment(upper ? Qt::AlignLeft : Qt::AlignRight);
       e->setToolTip(tr("Slider range, a guess: the node declares none. Click to change"));
       e->setAccessibleName(param_.name + (upper ? " slider maximum" : " slider minimum"));
