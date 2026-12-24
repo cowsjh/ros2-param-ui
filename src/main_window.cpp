@@ -42,7 +42,7 @@ constexpr int kLoadsAtOnce = 3;
 // What an item of the list holds: a node its key and name, a group its id and its file or folder in the repo.
 constexpr int kKeyRole = Qt::UserRole, kNameRole = Qt::UserRole + 1, kGroupRole = Qt::UserRole + 3, kFileRole = Qt::UserRole + 4;
 constexpr int kMachineMs = 10000;
-enum PresetAction { kUse, kSave, kDelete, kDefault, kCompare };
+enum PresetAction { kUse, kSave, kDelete, kDefault, kCompare, kUpdate };
 
 QString groupOf(const QString & name) { return name.section('.', 0, -2); }
 
@@ -248,6 +248,7 @@ void MainWindow::showRepo(const QString & text)
   }
   ui_->sshButton->setVisible(RemotePath::parse(repo()).has_value());
   ui_->repoBox->setToolTip(repo());
+  holdPreset({});
   fillPresets();
   loadYaml();
   rescan();
@@ -649,7 +650,7 @@ void MainWindow::updateChanges()
   ui_->setButton->setEnabled(edits);
   ui_->saveButton->setEnabled(edits);
   ui_->saveRunningButton->setEnabled(savable);
-  showIfDefault();
+  showPreset();
   for (QTreeWidgetItemIterator it(ui_->nodeTree); *it; ++it) {
     const QString key = (*it)->data(0, kKeyRole).toString();
     if (key.isEmpty()) continue;
@@ -671,9 +672,11 @@ void MainWindow::edit(const QString & key, const QString & name, const QVariant 
   Param * p = it == models().end() ? nullptr : it->second.find(name);
   if (!p) return;
   p->value = value;
-  {
-    QSignalBlocker block(ui_->presetBox);
-    ui_->presetBox->setCurrentIndex(-1);
+  if (!preset_.isEmpty()) {
+    const std::pair<QString, QString> id{it->second.node, name};
+    const auto held = presetValues_.find(id);
+    if (sameValue(value, held == presetValues_.end() ? it->second.source.at(name) : held->second)) presetEdits_.erase(id);
+    else presetEdits_.insert(id);
   }
   ui_->nodeStatus->clear();
   updateChanges();
@@ -726,7 +729,9 @@ void MainWindow::revertAll()
       if (m.present && m.changed(p)) changes.push_back({key, p.name, m.baseline.at(p.name)});
     }
   const auto & back = edits.empty() ? changes : edits;
+  holdPreset({});
   for (const auto & [key, name, value] : back) apply(key, name, value);
+  showPreset();
   applyFilter();
 }
 
@@ -774,34 +779,88 @@ void MainWindow::fillPresets()
   const QStringList names = presetNames(repo());
   box->addItem(tr("Default"), kDefault);
   box->setItemData(0, tr("The YAML values of the last git commit; values a launch file set stay as they started"), Qt::ToolTipRole);
-  for (const auto & n : names) box->addItem(n, kUse);
+  for (const auto & n : names) {
+    box->addItem(n, kUse);
+    box->setItemData(box->count() - 1, n, kNameRole);
+  }
+  if (!names.contains(preset_)) holdPreset({});
   box->insertSeparator(box->count());
   box->addItem(tr("Save as preset…"), kSave);
   if (!names.isEmpty()) box->addItem(tr("Delete preset…"), kDelete);
   box->addItem(tr("Compare…"), kCompare);
   box->setPlaceholderText(tr("Custom"));
-  box->setCurrentIndex(-1);
-  showIfDefault();
+  showPreset();
 }
 
-// Says Default or Custom, unless a preset of the user is in use.
-void MainWindow::showIfDefault()
+void MainWindow::holdPreset(const QString & name)
+{
+  preset_ = name;
+  presetValues_.clear();
+  presetEdits_.clear();
+  if (!name.isEmpty())
+    for (const auto & v : loadPreset(repo(), name)) presetValues_[{v.node, v.param}] = v.value;
+}
+
+// Several files may have the node: the one it runs from, else the one selected, else the first.
+MainWindow::Models::iterator MainWindow::place(const QString & node, const QString & param)
+{
+  auto fits = [&](auto it) { return it != models().end() && it->second.present && it->second.find(param); };
+  if (!live()) {
+    if (const auto run = live_.find(node); run != live_.end())
+      if (const auto at = run->second.files.find(param); at != run->second.files.end())
+        if (const auto it = yaml_.find(at->second.file + "\n" + at->second.node); fits(it)) return it;
+    if (const auto it = yaml_.find(yamlKey_); fits(it) && it->second.node == node) return it;
+  }
+  return std::find_if(models().begin(), models().end(), [&](auto & m) { return m.second.node == node && m.second.present && m.second.find(param); });
+}
+
+// The preset in use keeps its name while its values are edited, until another is chosen. Without one: Default or Custom.
+void MainWindow::showPreset()
 {
   auto * box = ui_->presetBox;
-  if (box->currentIndex() > 0) return;
-  bool same = true;
-  for (const auto & [key, m] : models())
-    same = same && (!m.present || std::all_of(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return p.readOnly || sameValue(p.value, m.standard(p)); }));
   QSignalBlocker block(box);
-  box->setCurrentIndex(same ? 0 : -1);
+  int at = -1;
+  for (int i = 0; i < box->count(); ++i) {
+    if (box->itemData(i).toInt() != kUse || !box->itemData(i, kNameRole).isValid()) continue;
+    const QString name = box->itemData(i, kNameRole).toString();
+    if (name == preset_) at = i;
+    box->setItemText(i, name == preset_ && !presetEdits_.empty() ? tr("%1 (edited)").arg(name) : name);
+  }
+  if (const int old = box->findData(kUpdate); old >= 0) box->removeItem(old);
+  if (at >= 0 && !presetEdits_.empty()) box->insertItem(box->findData(kSave), tr("Update %1").arg(preset_), kUpdate);
+  if (at < 0) {
+    const bool same = std::all_of(models().begin(), models().end(), [](const auto & e) {
+      const Model & m = e.second;
+      return !m.present || std::all_of(m.params.begin(), m.params.end(), [&m](const auto & p) { return p.readOnly || sameValue(p.value, m.standard(p)); });
+    });
+    if (same) at = 0;
+  }
+  box->setCurrentIndex(at);
 }
 
 void MainWindow::usePreset(int index)
 {
   const int action = ui_->presetBox->itemData(index).toInt();
-  const QString name = ui_->presetBox->itemText(index);
-  if (action == kSave || action == kDelete || action == kCompare) fillPresets();
+  const QString name = ui_->presetBox->itemData(index, kNameRole).toString();
+  if (action != kUse && action != kDefault) showPreset();  // these leave the preset in use as it is
   if (action == kCompare) return compare();
+  if (action == kUpdate) {
+    auto values = loadPreset(repo(), preset_);
+    for (const auto & [node, param] : presetEdits_) {
+      const auto it = place(node, param);
+      if (it == models().end()) continue;
+      const Param * p = it->second.find(param);
+      auto old = std::find_if(values.begin(), values.end(), [&](const auto & v) { return v.node == node && v.param == param; });
+      if (old == values.end()) old = values.insert(old, {node, param, p->type, {}});
+      old->type = p->type;
+      old->value = p->value;
+    }
+    savePreset(repo(), preset_, values);
+    const auto n = qsizetype(presetEdits_.size());
+    holdPreset(preset_);
+    showPreset();
+    return say(tr("%1 updated: %2").arg(preset_, count(n, "value")));
+  }
   bool ok = false;
   if (action == kSave) {
     std::vector<PresetValue> values;
@@ -819,8 +878,8 @@ void MainWindow::usePreset(int index)
       return;
     }
     savePreset(repo(), as, values);
-    fillPresets();
-    return ui_->presetBox->setCurrentText(as);
+    holdPreset(as);
+    return fillPresets();
   }
   if (action == kDelete) {
     const QString which = QInputDialog::getItem(this, tr("Delete preset"), tr("Preset:"), presetNames(repo()), 0, false, &ok);
@@ -837,17 +896,6 @@ void MainWindow::usePreset(int index)
         todo.push_back({key, p.name, m.standard(p)});
       }
   else {
-    // Several files may have the node: the one it runs from, else the one selected, else the first.
-    auto place = [this](const QString & node, const QString & param) {
-      auto fits = [&](auto it) { return it != models().end() && it->second.present && it->second.find(param); };
-      if (!live()) {
-        if (const auto run = live_.find(node); run != live_.end())
-          if (const auto at = run->second.files.find(param); at != run->second.files.end())
-            if (const auto it = yaml_.find(at->second.file + "\n" + at->second.node); fits(it)) return it;
-        if (const auto it = yaml_.find(yamlKey_); fits(it) && it->second.node == node) return it;
-      }
-      return std::find_if(models().begin(), models().end(), [&](auto & m) { return m.second.node == node && m.second.present && m.second.find(param); });
-    };
     std::set<std::pair<QString, QString>> wanted;
     for (const auto & v : loadPreset(repo(), name)) {
       auto it = place(v.node, v.param);
@@ -864,10 +912,8 @@ void MainWindow::usePreset(int index)
   }
   for (const auto & [key, param, value] : todo) apply(key, param, value);
   applyFilter();
-  {
-    QSignalBlocker block(ui_->presetBox);
-    ui_->presetBox->setCurrentIndex(index);  // the edits had set it to Custom
-  }
+  holdPreset(action == kDefault ? QString() : name);
+  showPreset();
   say((live() ? tr("%1: %2 to set") : tr("%1: %2 to save")).arg(action == kDefault ? tr("Last git commit") : name, count(countEdits(models()), "value")) +
     (missing ? tr(", %1 not found").arg(missing) : QString()) + (dropped ? tr(", %1 dropped").arg(count(dropped, "other edit")) : QString()));
 }

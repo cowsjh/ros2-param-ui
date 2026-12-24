@@ -304,6 +304,24 @@ private slots:
     QCOMPARE(row("speed")->param().value.toDouble(), 0.7);
     QCOMPARE(child<QLabel>("changesLabel")->text(), "1 change");
     QCOMPARE(child<QLabel>("buildStatus")->text(), "slow, wet: 1 value to save, 1 not found, 1 other edit dropped");
+    // Editing keeps the preset in use; Update stores the edits in it, and leaves its other values alone.
+    row("speed")->setValue(0.6);
+    QCOMPARE(box->currentText(), "slow, wet (edited)");
+    row("speed")->setValue(0.7);
+    QCOMPARE(box->currentText(), "slow, wet");
+    QCOMPARE(box->findText("Update slow, wet"), -1);
+    row("speed")->setValue(0.6);
+    row("FollowPath.gain")->setValue(0.8);
+    shot("preset_edited");
+    choose("Update slow, wet");
+    QCOMPARE(box->currentText(), "slow, wet");
+    QCOMPARE(child<QLabel>("buildStatus")->text(), "slow, wet updated: 2 values");
+    child<QPushButton>("revertAllButton")->click();
+    QCOMPARE(box->currentIndex(), -1);
+    choose("slow, wet");
+    QCOMPARE(row("speed")->param().value.toDouble(), 0.6);
+    QCOMPARE(row("FollowPath.gain")->param().value.toDouble(), 0.8);
+    QCOMPARE(child<QLabel>("buildStatus")->text(), "slow, wet: 2 values to save, 1 not found");  // critics, only in the node
     // A value outside the slider's range survives a click on the slider.
     row("speed")->setValue(400.0);
     auto * slider = row("speed")->findChild<QSlider *>();

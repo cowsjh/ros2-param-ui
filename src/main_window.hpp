@@ -4,6 +4,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <map>
+#include <set>
 #include <memory>
 #include <vector>
 
@@ -94,7 +95,9 @@ private:
   void say(const QString & text);
   void fillPresets();
   void usePreset(int index);
-  void showIfDefault();
+  void showPreset();
+  void holdPreset(const QString & name);  // the preset in use; empty: none
+  Models::iterator place(const QString & node, const QString & param);
 
   void setupBuild();
   void rescan();
@@ -110,6 +113,9 @@ private:
   QString repo_;
   PathEdit * repoEdit_;
   Models live_, yaml_;
+  QString preset_;
+  std::map<std::pair<QString, QString>, QVariant> presetValues_;  // by node and parameter
+  std::set<std::pair<QString, QString>> presetEdits_;  // differ from the preset
   QString liveKey_, yamlKey_;  // selected node of each mode
   std::vector<YamlNode> yamlNodes_;
   std::map<QString, bool> open_;  // list groups the user opened or closed
