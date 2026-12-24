@@ -23,6 +23,7 @@
 #include <QTreeWidgetItemIterator>
 #include <algorithm>
 #include <functional>
+#include <set>
 
 #include "build_dialog.hpp"
 #include "compare_dialog.hpp"
@@ -198,11 +199,17 @@ MainWindow::Model * MainWindow::current()
   return it == models().end() ? nullptr : &it->second;
 }
 
-bool MainWindow::mayDrop(const Models & models, const QString & question)
+qsizetype MainWindow::countEdits(const Models & models)
 {
   qsizetype n = 0;
   for (const auto & [key, m] : models)
     if (m.present) n += std::count_if(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return m.edited(p); });
+  return n;
+}
+
+bool MainWindow::mayDrop(const Models & models, const QString & question)
+{
+  const auto n = countEdits(models);
   return n == 0 || QMessageBox::question(this, windowTitle(), question.arg(count(n, "change")),
     QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Discard;
 }
@@ -725,7 +732,8 @@ void MainWindow::save(const Models & models)
       const QVariant value = &models == &live_ ? m.source.at(p.name) : p.value;
       if (!m.present || !p.yaml.isValid() || p.readOnly || sameValue(p.yaml, value)) continue;
       // Values that differ for another reason (a launch file set them) are offered, not ticked.
-      items.push_back({{m.files.at(p.name).file, m.files.at(p.name).node, p.name, value}, p.yaml, !sameValue(value, m.baseline.at(p.name))});
+      items.push_back({{m.files.at(p.name).file, m.files.at(p.name).node, p.name, value}, p.yaml, !sameValue(value, m.baseline.at(p.name)),
+        p.committed.isValid() && sameValue(value, p.committed)});
     }
   SaveDialog dialog(PathEdit::shorten(repo()), items, this);
   if (dialog.exec() != QDialog::Accepted) return;
@@ -801,27 +809,46 @@ void MainWindow::usePreset(int index)
   }
 
   std::vector<std::tuple<QString, QString, QVariant>> todo;
-  int missing = 0;
+  int missing = 0, dropped = 0;
   if (action == kDefault)
     for (const auto & [key, m] : models())
       for (const auto & p : m.params) {
         if (!m.present || p.readOnly || sameValue(p.value, m.standard(p))) continue;
         todo.push_back({key, p.name, m.standard(p)});
       }
-  else for (const auto & v : loadPreset(repo(), name)) {
-    auto it = std::find_if(models().begin(), models().end(), [&](auto & m) { return m.second.node == v.node && m.second.present && m.second.find(v.param); });
-    if (it == models().end()) { ++missing; continue; }
-    const Param * p = it->second.find(v.param);
-    if (p->readOnly || p->type != v.type) { ++missing; continue; }
-    if (sameValue(p->value, v.value)) continue;
-    todo.push_back({it->first, v.param, v.value});
+  else {
+    // Several files may have the node: the one it runs from, else the one selected, else the first.
+    auto place = [this](const QString & node, const QString & param) {
+      auto fits = [&](auto it) { return it != models().end() && it->second.present && it->second.find(param); };
+      if (!live()) {
+        if (const auto run = live_.find(node); run != live_.end())
+          if (const auto at = run->second.files.find(param); at != run->second.files.end())
+            if (const auto it = yaml_.find(at->second.file + "\n" + at->second.node); fits(it)) return it;
+        if (const auto it = yaml_.find(yamlKey_); fits(it) && it->second.node == node) return it;
+      }
+      return std::find_if(models().begin(), models().end(), [&](auto & m) { return m.second.node == node && m.second.present && m.second.find(param); });
+    };
+    std::set<std::pair<QString, QString>> wanted;
+    for (const auto & v : loadPreset(repo(), name)) {
+      auto it = place(v.node, v.param);
+      if (it == models().end()) { ++missing; continue; }
+      const Param * p = it->second.find(v.param);
+      if (p->readOnly || p->type != v.type) { ++missing; continue; }
+      wanted.insert({it->first, v.param});
+      if (!sameValue(p->value, v.value)) todo.push_back({it->first, v.param, v.value});
+    }
+    // Only this preset: edits from before, such as those of another preset, do not stay under its name.
+    for (const auto & [key, m] : models())
+      for (const auto & p : m.params)
+        if (m.present && m.edited(p) && !wanted.count({key, p.name})) todo.push_back({key, p.name, m.source.at(p.name)}), ++dropped;
   }
   for (const auto & [key, param, value] : todo) apply(key, param, value);
   {
     QSignalBlocker block(ui_->presetBox);
     ui_->presetBox->setCurrentIndex(index);  // the edits had set it to Custom
   }
-  say((live() ? tr("%1: %2 to set") : tr("%1: %2 to save")).arg(name, count(qsizetype(todo.size()), "value")) + (missing ? tr(", %1 not found").arg(missing) : QString()));
+  say((live() ? tr("%1: %2 to set") : tr("%1: %2 to save")).arg(action == kDefault ? tr("Last git commit") : name, count(countEdits(models()), "value")) +
+    (missing ? tr(", %1 not found").arg(missing) : QString()) + (dropped ? tr(", %1 dropped").arg(count(dropped, "other edit")) : QString()));
 }
 
 // A terminal on the machine the repo is on, already in the repo.
@@ -1095,8 +1122,7 @@ void MainWindow::showProgress()
 
 QString MainWindow::unsaved() const
 {
-  qsizetype n = 0;
-  for (const auto & [key, m] : yaml_) n += std::count_if(m.params.begin(), m.params.end(), [&m = m](const auto & p) { return m.edited(p); });
+  const auto n = countEdits(yaml_);
   return n ? tr("%1 not saved: Save to YAML first. ").arg(count(n, "change")) : QString();
 }
 

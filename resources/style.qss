@@ -105,3 +105,4 @@ QPushButton#navRestart:enabled, QPushButton#sendButton:enabled { background: #2f
 #buildStatus[state="ok"] { color: #99eb00; }
 #buildStatus[state="warning"] { color: #f0b454; }
 #buildStatus[state="failed"] { color: #ff8f8f; }
+QLabel[role="warning"] { color: #f0b454; }

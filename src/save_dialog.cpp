@@ -34,6 +34,13 @@ SaveDialog::SaveDialog(const QString & repo, const std::vector<Item> & items, QW
   lay->setContentsMargins(20, 18, 20, 16);
   lay->setSpacing(12);
   lay->addWidget(where);
+  if (const auto n = std::count_if(items_.begin(), items_.end(), [](const auto & i) { return i.undoes; })) {
+    auto * warn = new QLabel(tr("%1 of these go back to the last git commit. The values now in the file are not in git and will be lost.").arg(n));
+    warn->setObjectName("undoWarning");
+    warn->setProperty("role", "warning");
+    warn->setWordWrap(true);
+    lay->addWidget(warn);
+  }
   lay->addWidget(list_);
   lay->addWidget(buttons);
 }

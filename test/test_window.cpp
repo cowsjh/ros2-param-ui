@@ -289,6 +289,27 @@ private slots:
     QCOMPARE(box->currentIndex(), -1);
     choose("Default");
     QCOMPARE(row("speed")->param().value.toDouble(), 1.0);
+    QTimer::singleShot(300, this, [] {
+      auto * dialog = qApp->activeModalWidget();
+      auto * warning = dialog->findChild<QLabel *>("undoWarning");  // 1.5 is in no commit
+      QVERIFY(warning && warning->text().startsWith("1 of these"));
+      if (const QString to = qEnvironmentVariable("PARAM_UI_SHOTS"); !to.isEmpty()) dialog->grab().save(to + "/undo.png");
+      dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Cancel)->click();
+    });
+    child<QPushButton>("saveButton")->click();
+    // A preset takes the place of the edits before it.
+    row("FollowPath.gain")->setValue(0.9);
+    choose("slow, wet");
+    QCOMPARE(row("FollowPath.gain")->param().value.toDouble(), 0.5);
+    QCOMPARE(row("speed")->param().value.toDouble(), 0.7);
+    QCOMPARE(child<QLabel>("changesLabel")->text(), "1 change");
+    QCOMPARE(child<QLabel>("buildStatus")->text(), "slow, wet: 1 value to save, 1 not found, 1 other edit dropped");
+    // A value outside the slider's range survives a click on the slider.
+    row("speed")->setValue(400.0);
+    auto * slider = row("speed")->findChild<QSlider *>();
+    slider->setSliderDown(true);
+    slider->setSliderDown(false);
+    QCOMPARE(row("speed")->param().value.toDouble(), 400.0);
     child<QPushButton>("revertAllButton")->click();
     child<QPushButton>("runtimeButton")->click();
     QTRY_VERIFY(row("rate"));

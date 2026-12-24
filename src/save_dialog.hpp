@@ -10,7 +10,7 @@ class QListWidget;
 class SaveDialog : public QDialog {
   Q_OBJECT
 public:
-  struct Item { YamlEdit edit; QVariant old; bool checked; };
+  struct Item { YamlEdit edit; QVariant old; bool checked; bool undoes = false; };  // undoes: back to the last commit
   SaveDialog(const QString & repo, const std::vector<Item> & items, QWidget * parent = nullptr);
   std::vector<YamlEdit> chosen() const;
 

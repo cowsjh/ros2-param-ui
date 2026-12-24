@@ -275,7 +275,8 @@ QWidget * ParamRow::makeNumber()
       dragging_ = false;
       // A click that moved nothing must not snap the value to the slider's grid.
       const auto & r = *param_.range;
-      if (slider->value() == std::lround((param_.value.toDouble() - r.min) / r.step)) return refresh();
+      // A value outside the range shows at the end of it.
+      if (slider->value() == std::lround(std::clamp((param_.value.toDouble() - r.min) / r.step, 0.0, double(slider->maximum())))) return refresh();
       setValue(at(slider->value()));
     });
   } else {

@@ -102,6 +102,7 @@ private:
   void showBuild(const QString & text, const char * state = "");  // state: ok, warning, failed
   void showProgress();
   QString unsaved() const;  // a remark when edits are not in the files
+  static qsizetype countEdits(const Models & models);
 
   std::unique_ptr<Ui::MainWindow> ui_;
   const int domain_;
