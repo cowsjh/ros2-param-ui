@@ -131,7 +131,7 @@ Explorer::Explorer(RosClient & ros, std::function<Packages()> packages, QWidget 
   connect(send_, &QPushButton::clicked, this, [this] {
     const bool service = link_.startsWith("service:");
     const QString name = link_.section(':', 1);
-    const auto & from = service ? graph_.services : graph_.topics;
+    const auto & from = service ? graph_.services : link_.startsWith("action:") ? graph_.actions : graph_.topics;
     if (const auto it = from.find(name); it != from.end()) (new SendDialog(ros_, service, name, it->second.type, this))->show();
   });
   mainLayout->addLayout(bar);
@@ -292,8 +292,9 @@ void Explorer::showPage()
 {
   backButton_->setEnabled(!back_.isEmpty());
   const bool service = graph_.services.count(link_.section(':', 1)) && link_.startsWith("service:");
-  send_->setVisible(service || (graph_.topics.count(link_.section(':', 1)) && link_.startsWith("topic:")));
-  send_->setText(service ? tr("Call…") : tr("Publish…"));
+  const bool action = link_.startsWith("action:") && graph_.actions.count(link_.section(':', 1));
+  send_->setVisible(action || service || (graph_.topics.count(link_.section(':', 1)) && link_.startsWith("topic:")));
+  send_->setText(action ? tr("Send goal…") : service ? tr("Call…") : tr("Publish…"));
   const QString html = link_.isEmpty() ? dim(tr("Select a topic, node, service, action or package. Every blue name leads further.")) : page(link_);
   if (shown_ == link_ + html) return;
   const int scroll = shown_.startsWith(link_ + "<") ? text_->verticalScrollBar()->value() : 0;

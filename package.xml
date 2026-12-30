@@ -10,6 +10,8 @@
   <depend>lifecycle_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>rcl_interfaces</depend>
+  <exec_depend>ros2action</exec_depend>
+  <test_depend>example_interfaces</test_depend>
   <depend>rclcpp</depend>
   <depend>ament_index_cpp</depend>
   <depend>rosidl_typesupport_introspection_cpp</depend>

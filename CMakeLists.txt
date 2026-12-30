@@ -54,7 +54,7 @@ if(BUILD_TESTING)
   add_executable(test_tools test/test_tools.cpp resources/resources.qrc)
   target_link_libraries(test_tools PRIVATE param_ui_core Qt6::Test)
   set(domain 90)
-  foreach(case yamlBecomesAMessage callsAService publishesOnce plotsNumbers showsTheTransformTree restartsNav2 comparesValues)
+  foreach(case yamlBecomesAMessage callsAService publishesOnce plotsNumbers showsTheTransformTree restartsNav2 comparesValues closesPendingGoal)
     add_test(NAME tools_${case} COMMAND test_tools ${case})
     set_tests_properties(tools_${case} PROPERTIES ENVIRONMENT
       "QT_QPA_PLATFORM=offscreen;ROS_DOMAIN_ID=${domain};ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;ROS_STATIC_PEERS=")

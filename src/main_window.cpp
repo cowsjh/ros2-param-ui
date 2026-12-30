@@ -1,4 +1,14 @@
 #include "main_window.hpp"
+#include <QEvent>
+
+void MainWindow::changeEvent(QEvent * event)
+{
+  QMainWindow::changeEvent(event);
+  if (event->type() != QEvent::ActivationChange || !isActiveWindow()) return;
+  for (auto * child : findChildren<QWidget *>()) {
+    if (child->isWindow() && child->isVisible() && !child->isMinimized()) child->raise();
+  }
+}
 
 #include <QButtonGroup>
 #include <QCloseEvent>

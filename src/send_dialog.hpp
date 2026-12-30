@@ -12,6 +12,7 @@ class SendDialog : public QDialog {
   Q_OBJECT
 public:
   SendDialog(RosClient & ros, bool service, const QString & name, const QString & type, QWidget * parent = nullptr);
+  ~SendDialog() override;
 
 private:
   void send();

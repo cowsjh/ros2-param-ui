@@ -5,6 +5,13 @@
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 [ -n "$AMENT_PREFIX_PATH" ] || source /opt/ros/lyrical/setup.bash
 
+# 같은 디렉터리에 설치된 Fleet 인터페이스를 기본 환경에서 불러온다.
+fleet="$here/../turtlebot3_fleet/ros_ws/install"
+if [[ -f "$fleet/local_setup.bash" ]] &&
+   ! ros2 pkg prefix waffle_formation >/dev/null 2>&1; then
+  source "$fleet/local_setup.bash"
+fi
+
 robot=
 case ${1:-} in
   -*) sed -n '2,4s/^# //p' "$0"; exit 2 ;;

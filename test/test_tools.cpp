@@ -100,6 +100,23 @@ private slots:
     QVERIFY(!why("no_such_msgs/msg/X", "").isEmpty());
   }
 
+  void closesPendingGoal()
+  {
+    auto dialog = std::make_unique<SendDialog>(*ros_, false, "/missing", "example_interfaces/action/Fibonacci");
+    dialog->show();
+    auto * request = dialog->findChild<QPlainTextEdit *>("sendRequest");
+    QVERIFY(request->toPlainText().contains("order:"));
+    request->setPlainText("order: 3");
+    answerYes();
+    dialog->findChild<QPushButton *>("sendButton")->click();
+    auto * process = dialog->findChild<QProcess *>();
+    QVERIFY(process);
+    QVERIFY(process->waitForStarted());
+    QTRY_VERIFY(dialog->findChild<QPlainTextEdit *>("sendAnswer")->toPlainText().contains("Waiting for an action server"));
+    QVERIFY(process->state() == QProcess::Running);
+    dialog.reset();
+  }
+
   void callsAService()
   {
     auto * d = new SendDialog(*ros_, true, "/robot/set_parameters", "rcl_interfaces/srv/SetParameters");
